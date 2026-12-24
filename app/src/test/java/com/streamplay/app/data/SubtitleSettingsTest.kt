@@ -54,6 +54,16 @@ class SubtitleSettingsTest {
             SubtitleCueTransformer.computeFractionalTextSize(large),
             0.0001f
         )
+        assertEquals(
+            SubtitleCueTransformer.DEFAULT_TEXT_SIZE_SP * 0.60f,
+            SubtitleCueTransformer.computeTextSizeSp(small),
+            0.0001f
+        )
+        assertEquals(
+            SubtitleCueTransformer.DEFAULT_TEXT_SIZE_SP * 2.00f,
+            SubtitleCueTransformer.computeTextSizeSp(large),
+            0.0001f
+        )
     }
 
     @Test

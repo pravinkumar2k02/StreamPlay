@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -158,24 +160,33 @@ fun StreamUrlScreen(
                         placeholder = { Text("https://example.com/api/download?id=movie") },
                         leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
                         trailingIcon = {
-                            Row {
+                            Row(
+                                modifier = Modifier.padding(end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 if (urlInput.isNotEmpty()) {
-                                    IconButton(onClick = {
-                                        onUrlChange("")
-                                        urlError = null
-                                    }) {
-                                        Icon(Icons.Rounded.Clear, contentDescription = "Clear URL")
+                                    IconButton(
+                                        onClick = {
+                                            onUrlChange("")
+                                            urlError = null
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "Clear URL", modifier = Modifier.size(18.dp))
                                     }
                                 }
-                                IconButton(onClick = {
-                                    val pasted = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                                    val extracted = onExtractUrlFromText(pasted) ?: pasted?.trim().orEmpty()
-                                    if (extracted.isNotEmpty()) {
-                                        onUrlChange(extracted)
-                                        urlError = null
-                                    }
-                                }) {
-                                    Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste URL")
+                                IconButton(
+                                    onClick = {
+                                        val pasted = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                        val extracted = onExtractUrlFromText(pasted) ?: pasted?.trim().orEmpty()
+                                        if (extracted.isNotEmpty()) {
+                                            onUrlChange(extracted)
+                                            urlError = null
+                                        }
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste URL", modifier = Modifier.size(18.dp))
                                 }
                             }
                         },
@@ -204,11 +215,12 @@ fun StreamUrlScreen(
                         }
                         FilledTonalButton(
                             onClick = onPickLocalVideo,
+                            contentPadding = PaddingValues(horizontal = 14.dp),
                             modifier = Modifier.height(48.dp)
                         ) {
                             Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Local File")
+                            Text("Local File", maxLines = 1)
                         }
                     }
 
@@ -348,6 +360,7 @@ fun StreamUrlScreen(
     }
 }
 
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecentStreamCard(
     item: RecentStream,
@@ -404,22 +417,23 @@ private fun RecentStreamCard(
                     progress = { fraction },
                     modifier = Modifier.fillMaxWidth().height(4.dp)
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "${formatDurationMs(item.lastPositionMs)} / ${formatDurationMs(item.durationMs)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { onPlay(false) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                            Text("Start Over", style = MaterialTheme.typography.labelMedium)
+                            Text("Start Over", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                         Button(onClick = { onPlay(true) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                            Text("Resume", style = MaterialTheme.typography.labelMedium)
+                            Text("Resume", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
                 }

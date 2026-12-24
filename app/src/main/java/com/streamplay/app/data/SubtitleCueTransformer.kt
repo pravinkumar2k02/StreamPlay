@@ -18,6 +18,7 @@ object SubtitleCueTransformer {
 
     private const val COLOR_TRANSPARENT = 0x00000000
     private const val COLOR_BLACK = 0xFF000000.toInt()
+    const val DEFAULT_TEXT_SIZE_SP = 18f
 
     fun buildCaptionStyle(settings: SubtitleSettings): CaptionStyleCompat {
         val clamped = settings.clamped()
@@ -40,6 +41,13 @@ object SubtitleCueTransformer {
 
     fun computeFractionalTextSize(settings: SubtitleSettings): Float =
         SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * settings.clamped().textSizeScale
+
+    /**
+     * Device-independent SP size so subtitles stay consistent across portrait and landscape
+     * instead of inflating to >2x height in tall portrait mode.
+     */
+    fun computeTextSizeSp(settings: SubtitleSettings): Float =
+        DEFAULT_TEXT_SIZE_SP * settings.clamped().textSizeScale
 
     fun isFullFrameCueMetrics(size: Float, bitmapHeight: Float): Boolean =
         size >= 0.90f && bitmapHeight >= 0.90f

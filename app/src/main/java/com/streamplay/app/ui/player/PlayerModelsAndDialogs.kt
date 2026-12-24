@@ -4,6 +4,8 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -146,6 +149,7 @@ private fun friendlyCodecName(mime: String?): String? = when (mime?.lowercase())
     else -> mime?.substringAfter('/')?.uppercase()
 }
 
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioTrackDialog(
     tracks: List<TrackOption>,
@@ -188,23 +192,18 @@ fun AudioTrackDialog(
                     Text("Audio Decoder", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         DecoderMode.AUTO to "Auto",
                         DecoderMode.FFMPEG to "FFmpeg",
                         DecoderMode.HARDWARE to "Hardware"
                     ).forEach { (mode, label) ->
                         val isCur = activeDecoderMode == mode
-                        OutlinedButton(
+                        FilterChip(
+                            selected = isCur,
                             onClick = { onSelectDecoderMode(mode) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = if (isCur) "✓ $label" else label,
-                                maxLines = 1,
-                                fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
+                            label = { Text(label, maxLines = 1) }
+                        )
                     }
                 }
             }

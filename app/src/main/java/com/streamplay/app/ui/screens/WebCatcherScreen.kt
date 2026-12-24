@@ -160,29 +160,40 @@ fun WebCatcherScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         // Address & navigation bar
         Surface(tonalElevation = 2.dp) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    IconButton(onClick = { if (webView.canGoBack()) webView.goBack() }, enabled = canGoBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    IconButton(
+                        onClick = { if (webView.canGoBack()) webView.goBack() },
+                        enabled = canGoBack,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = { if (webView.canGoForward()) webView.goForward() }, enabled = canGoForward) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward")
+                    IconButton(
+                        onClick = { if (webView.canGoForward()) webView.goForward() },
+                        enabled = canGoForward,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward", modifier = Modifier.size(20.dp))
                     }
                     OutlinedTextField(
                         value = addressInput,
                         onValueChange = { addressInput = it },
-                        placeholder = { Text("Enter page URL with download links...") },
+                        placeholder = { Text("Enter page URL...") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { navigateToInput() }),
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { if (activeUrl != null) webView.reload() else navigateToInput() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Go / Reload")
+                    IconButton(
+                        onClick = { if (activeUrl != null) webView.reload() else navigateToInput() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Go / Reload", modifier = Modifier.size(20.dp))
                     }
                 }
                 if (isLoading && loadProgress in 1..99) {

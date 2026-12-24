@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
+import android.util.TypedValue
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
@@ -52,6 +53,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -919,7 +921,10 @@ class VideoPlayerActivity : ComponentActivity() {
                     subView.setApplyEmbeddedStyles(useEmbedded)
                     subView.setApplyEmbeddedFontSizes(useEmbedded)
                     subView.setStyle(SubtitleCueTransformer.buildCaptionStyle(subtitleSettings))
-                    subView.setFractionalTextSize(SubtitleCueTransformer.computeFractionalTextSize(subtitleSettings))
+                    subView.setFixedTextSize(
+                        TypedValue.COMPLEX_UNIT_SP,
+                        SubtitleCueTransformer.computeTextSizeSp(subtitleSettings)
+                    )
 
                     val sourceCues = when {
                         subtitlesDisabled && !isDraggingSubtitles -> emptyList()
@@ -1024,9 +1029,13 @@ class VideoPlayerActivity : ComponentActivity() {
             // Status / Buffering indicator
             if ((isInitializing || isBuffering || statusBanner != null) && errorMessage == null && !inPipMode) {
                 if (!controlsVisible || isInitializing || statusBanner != null) {
-                    HudPill(modifier = Modifier.align(Alignment.Center)) {
+                    HudPill(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 24.dp)
+                    ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(26.dp),
+                            modifier = Modifier.size(24.dp),
                             strokeWidth = 3.dp,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -1038,7 +1047,14 @@ class VideoPlayerActivity : ComponentActivity() {
                                 "Streaming buffer (${formatBytes(stats.bufferedBytes)} • ${formatBytes(stats.speedBytesPerSec)}/s)"
                             else -> "Buffering stream..."
                         }
-                        Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = label,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1135,9 +1151,10 @@ class VideoPlayerActivity : ComponentActivity() {
                             .align(Alignment.TopCenter)
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                             .padding(top = 12.dp, start = 12.dp, end = 12.dp)
+                            .widthIn(max = 580.dp)
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -1149,12 +1166,12 @@ class VideoPlayerActivity : ComponentActivity() {
                                 text = "Drag subtitles anywhere • X:$xPct% Y:$yPct% • Size:$sPct%",
                                 color = Color.White,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
                             )
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 ToolbarChipButton(
                                     icon = Icons.Rounded.Tune,
@@ -1214,59 +1231,114 @@ class VideoPlayerActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxSize()
             ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val isCompact = maxWidth < 520.dp
+                    val isCompact = maxWidth < 560.dp
 
-                    // Top gradient & bar
-                    Box(
+                    // Top gradient & bar (2 balanced rows on narrow portrait so title never gets crushed)
+                    Column(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
+                                    listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent)
                                 )
                             )
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                             .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-                            }
-                            Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        val streamSubtitle = if (!isLocalUri && session?.initialized == true) {
+                            val modeTag = if (stats.supportsRange) "Stream 206" else "Live Buffer 200"
+                            "${stats.containerFormat.label} • $modeTag • ${formatBytes(stats.speedBytesPerSec)}/s"
+                        } else null
+
+                        if (isCompact) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                                }
                                 Text(
                                     text = stats.displayTitle.ifBlank { request.title ?: "Stream Video" },
                                     color = Color.White,
                                     fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
                                 )
-                                if (!isLocalUri && session?.initialized == true) {
-                                    val modeTag = if (stats.supportsRange) "Stream 206" else "Live Buffer 200"
+                                IconButton(
+                                    onClick = {
+                                        isLocked = true
+                                        controlsVisible = false
+                                        unlockHintVisible = true
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Lock, contentDescription = "Lock controls", tint = Color.White)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = streamSubtitle ?: "Local Playback",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { showInfoDialog = true }, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Rounded.Info, contentDescription = "Stream info", tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(onClick = onEnterPip, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = onBack) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                                }
+                                Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                                     Text(
-                                        text = "${stats.containerFormat.label} • $modeTag • ${formatBytes(stats.speedBytesPerSec)}/s",
-                                        color = Color(0xFF94A3B8),
-                                        fontSize = 11.sp,
+                                        text = stats.displayTitle.ifBlank { request.title ?: "Stream Video" },
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    streamSubtitle?.let { sub ->
+                                        Text(
+                                            text = sub,
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                            }
-                            IconButton(onClick = { showInfoDialog = true }) {
-                                Icon(Icons.Rounded.Info, contentDescription = "Stream info", tint = Color.White)
-                            }
-                            IconButton(onClick = onEnterPip) {
-                                Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = Color.White)
-                            }
-                            IconButton(onClick = {
-                                isLocked = true
-                                controlsVisible = false
-                                unlockHintVisible = true
-                            }) {
-                                Icon(Icons.Rounded.Lock, contentDescription = "Lock controls", tint = Color.White)
+                                IconButton(onClick = { showInfoDialog = true }) {
+                                    Icon(Icons.Rounded.Info, contentDescription = "Stream info", tint = Color.White)
+                                }
+                                IconButton(onClick = onEnterPip) {
+                                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = Color.White)
+                                }
+                                IconButton(onClick = {
+                                    isLocked = true
+                                    controlsVisible = false
+                                    unlockHintVisible = true
+                                }) {
+                                    Icon(Icons.Rounded.Lock, contentDescription = "Lock controls", tint = Color.White)
+                                }
                             }
                         }
                     }
@@ -1275,27 +1347,27 @@ class VideoPlayerActivity : ComponentActivity() {
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (isCompact) 20.dp else 36.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (isCompact) 18.dp else 36.dp)
                     ) {
                         Surface(
-                            color = Color.Black.copy(alpha = 0.45f),
+                            color = Color.Black.copy(alpha = 0.50f),
                             shape = CircleShape
                         ) {
                             IconButton(
                                 onClick = { performSkip(-10_000L) },
-                                modifier = Modifier.size(56.dp)
+                                modifier = Modifier.size(if (isCompact) 48.dp else 56.dp)
                             ) {
-                                Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", tint = Color.White, modifier = Modifier.size(34.dp))
+                                Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", tint = Color.White, modifier = Modifier.size(if (isCompact) 30.dp else 34.dp))
                             }
                         }
 
                         FilledIconButton(
                             onClick = { if (player.isPlaying) player.pause() else player.play() },
-                            modifier = Modifier.size(72.dp)
+                            modifier = Modifier.size(if (isCompact) 64.dp else 72.dp)
                         ) {
                             if (isBuffering && errorMessage == null) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(34.dp),
+                                    modifier = Modifier.size(if (isCompact) 30.dp else 34.dp),
                                     strokeWidth = 3.dp,
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
@@ -1303,36 +1375,37 @@ class VideoPlayerActivity : ComponentActivity() {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (isPlaying) "Pause" else "Play",
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(if (isCompact) 36.dp else 40.dp)
                                 )
                             }
                         }
 
                         Surface(
-                            color = Color.Black.copy(alpha = 0.45f),
+                            color = Color.Black.copy(alpha = 0.50f),
                             shape = CircleShape
                         ) {
                             IconButton(
                                 onClick = { performSkip(10_000L) },
-                                modifier = Modifier.size(56.dp)
+                                modifier = Modifier.size(if (isCompact) 48.dp else 56.dp)
                             ) {
-                                Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(34.dp))
+                                Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(if (isCompact) 30.dp else 34.dp))
                             }
                         }
                     }
 
-                    // Bottom gradient, seekbar & VLC toolbar (Audio, Subtitles, Aspect Ratio, Speed, Rotate)
+                    // Bottom gradient, seekbar & VLC toolbar
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
                                 )
                             )
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .padding(horizontal = if (isCompact) 12.dp else 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 4.dp)
                     ) {
                         val safeMax = maxOf(1f, totalDurationMs.toFloat())
                         val safePos = currentPositionMs.toFloat().coerceIn(0f, safeMax)
@@ -1343,7 +1416,7 @@ class VideoPlayerActivity : ComponentActivity() {
                             Text(
                                 text = formatDurationMs(currentPositionMs),
                                 color = Color.White,
-                                fontSize = 12.sp,
+                                fontSize = if (isCompact) 11.sp else 12.sp,
                                 fontFamily = FontFamily.Monospace
                             )
                             Slider(
@@ -1356,7 +1429,7 @@ class VideoPlayerActivity : ComponentActivity() {
                                 valueRange = 0f..safeMax,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 10.dp),
+                                    .padding(horizontal = if (isCompact) 6.dp else 10.dp),
                                 colors = SliderDefaults.colors(
                                     thumbColor = MaterialTheme.colorScheme.primary,
                                     activeTrackColor = MaterialTheme.colorScheme.primary,
@@ -1366,51 +1439,103 @@ class VideoPlayerActivity : ComponentActivity() {
                             Text(
                                 text = if (totalDurationMs > 0L) formatDurationMs(totalDurationMs) else "--:--",
                                 color = Color.White,
-                                fontSize = 12.sp,
+                                fontSize = if (isCompact) 11.sp else 12.sp,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
 
-                        // VLC bottom action bar: Audio • Subtitles • Sub Style • Aspect Ratio • Speed • Rotate
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ToolbarChipButton(
-                                icon = Icons.Rounded.Audiotrack,
-                                label = "Audio",
-                                onClick = { showAudioDialog = true }
-                            )
-                            ToolbarChipButton(
-                                icon = Icons.Rounded.Subtitles,
-                                label = "Subtitles",
-                                onClick = { showSubtitleDialog = true }
-                            )
-                            ToolbarChipButton(
-                                icon = Icons.Rounded.Tune,
-                                label = "Sub Style",
-                                onClick = { showSubtitleSettingsDialog = true }
-                            )
-                            ToolbarChipButton(
-                                icon = Icons.Rounded.AspectRatio,
-                                label = aspectMode.shortLabel,
-                                onClick = {
-                                    showAspectDialog = true
+                        if (isCompact) {
+                            // Clean 3x2 grid in portrait so all 6 controls stay visible without scrolling
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ToolbarChipButton(
+                                        icon = Icons.Rounded.Audiotrack,
+                                        label = "Audio",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { showAudioDialog = true }
+                                    )
+                                    ToolbarChipButton(
+                                        icon = Icons.Rounded.Subtitles,
+                                        label = "Subtitles",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { showSubtitleDialog = true }
+                                    )
+                                    ToolbarChipButton(
+                                        icon = Icons.Rounded.Tune,
+                                        label = "Sub Style",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { showSubtitleSettingsDialog = true }
+                                    )
                                 }
-                            )
-                            ToolbarChipButton(
-                                icon = Icons.Rounded.Speed,
-                                label = "${currentSpeed}x",
-                                onClick = { showSpeedDialog = true }
-                            )
-                            ToolbarChipButton(
-                                icon = Icons.Rounded.ScreenRotation,
-                                label = "Rotate",
-                                onClick = onToggleOrientation
-                            )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ToolbarChipButton(
+                                        icon = Icons.Rounded.AspectRatio,
+                                        label = aspectMode.shortLabel,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { showAspectDialog = true }
+                                    )
+                                    ToolbarChipButton(
+                                        icon = Icons.Rounded.Speed,
+                                        label = "${currentSpeed}x",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { showSpeedDialog = true }
+                                    )
+                                    ToolbarChipButton(
+                                        icon = Icons.Rounded.ScreenRotation,
+                                        label = "Rotate",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onToggleOrientation
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.Audiotrack,
+                                    label = "Audio",
+                                    onClick = { showAudioDialog = true }
+                                )
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.Subtitles,
+                                    label = "Subtitles",
+                                    onClick = { showSubtitleDialog = true }
+                                )
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.Tune,
+                                    label = "Sub Style",
+                                    onClick = { showSubtitleSettingsDialog = true }
+                                )
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.AspectRatio,
+                                    label = aspectMode.shortLabel,
+                                    onClick = { showAspectDialog = true }
+                                )
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.Speed,
+                                    label = "${currentSpeed}x",
+                                    onClick = { showSpeedDialog = true }
+                                )
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.ScreenRotation,
+                                    label = "Rotate",
+                                    onClick = onToggleOrientation
+                                )
+                            }
                         }
                     }
                 }
@@ -1543,20 +1668,23 @@ class VideoPlayerActivity : ComponentActivity() {
     private fun ToolbarChipButton(
         icon: androidx.compose.ui.graphics.vector.ImageVector,
         label: String,
+        modifier: Modifier = Modifier,
         onClick: () -> Unit
     ) {
         Surface(
             onClick = onClick,
-            color = Color.White.copy(alpha = 0.12f),
-            shape = RoundedCornerShape(10.dp)
+            color = Color.White.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(10.dp),
+            modifier = modifier
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
-                Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(18.dp))
+                Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(5.dp))
-                Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
