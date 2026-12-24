@@ -17,6 +17,39 @@ private val Context.dataStore by preferencesDataStore(name = "streamplay_prefs")
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
 
 @Serializable
+enum class SubtitleEdgeStyle(val label: String) {
+    OUTLINE("Outline"),
+    DROP_SHADOW("Shadow"),
+    NONE("None")
+}
+
+@Serializable
+enum class SubtitleTextColor(val label: String, val argb: Int) {
+    WHITE("White", 0xFFFFFFFF.toInt()),
+    YELLOW("Yellow", 0xFFFFEB3B.toInt()),
+    CYAN("Cyan", 0xFF4DD0E1.toInt()),
+    GREEN("Green", 0xFF81C784.toInt())
+}
+
+@Serializable
+data class SubtitleSettings(
+    val backgroundOpacity: Float = 0f,
+    val textSizeScale: Float = 1.0f,
+    val verticalPosition: Float = 0.90f,
+    val horizontalPosition: Float = 0.50f,
+    val textColor: SubtitleTextColor = SubtitleTextColor.WHITE,
+    val edgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.OUTLINE,
+    val useLibassForAss: Boolean = false
+) {
+    fun clamped(): SubtitleSettings = copy(
+        backgroundOpacity = backgroundOpacity.coerceIn(0f, 0.95f),
+        textSizeScale = textSizeScale.coerceIn(0.60f, 2.00f),
+        verticalPosition = verticalPosition.coerceIn(0.06f, 0.95f),
+        horizontalPosition = horizontalPosition.coerceIn(0.10f, 0.90f)
+    )
+}
+
+@Serializable
 data class RecentStream(
     val id: String,
     val request: StreamRequest,
@@ -46,9 +79,21 @@ class StreamRepository(private val context: Context) {
         runCatching { ThemeMode.valueOf(raw) }.getOrDefault(ThemeMode.DARK)
     }
 
+    val subtitleSettings: Flow<SubtitleSettings> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_SUBTITLE_SETTINGS] ?: return@map SubtitleSettings()
+        runCatching { json.decodeFromString<SubtitleSettings>(raw).clamped() }
+            .getOrDefault(SubtitleSettings())
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { prefs ->
             prefs[KEY_THEME] = mode.name
+        }
+    }
+
+    suspend fun saveSubtitleSettings(settings: SubtitleSettings) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_SUBTITLE_SETTINGS] = json.encodeToString(settings.clamped())
         }
     }
 
@@ -114,6 +159,7 @@ class StreamRepository(private val context: Context) {
     companion object {
         private val KEY_RECENTS = stringPreferencesKey("recent_streams_v1")
         private val KEY_THEME = stringPreferencesKey("theme_mode_v1")
+        private val KEY_SUBTITLE_SETTINGS = stringPreferencesKey("subtitle_settings_v1")
         private const val MAX_RECENTS = 30
     }
 }

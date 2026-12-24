@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
+import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -29,6 +30,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -61,6 +64,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.BrightnessMedium
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -72,9 +76,11 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
@@ -124,6 +130,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -135,8 +143,11 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import com.streamplay.app.data.RecentStream
 import com.streamplay.app.data.StreamRepository
+import com.streamplay.app.data.SubtitleCueTransformer
+import com.streamplay.app.data.SubtitleSettings
 import com.streamplay.app.data.ThemeMode
 import com.streamplay.app.stream.ContainerFormat
 import com.streamplay.app.stream.DownloadEndpointDataSource
@@ -163,6 +174,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private enum class DragGestureAxis {
     NONE,
@@ -491,9 +503,28 @@ class VideoPlayerActivity : ComponentActivity() {
 
         var showAudioDialog by remember { mutableStateOf(false) }
         var showSubtitleDialog by remember { mutableStateOf(false) }
+        var showSubtitleSettingsDialog by remember { mutableStateOf(false) }
         var showAspectDialog by remember { mutableStateOf(false) }
         var showSpeedDialog by remember { mutableStateOf(false) }
         var showInfoDialog by remember { mutableStateOf(false) }
+
+        var isDraggingSubtitles by remember { mutableStateOf(false) }
+        var subtitleSettings by remember { mutableStateOf(SubtitleSettings()) }
+        var currentRawCues by remember { mutableStateOf<List<Cue>>(emptyList()) }
+
+        LaunchedEffect(Unit) {
+            repository.subtitleSettings.collect { saved ->
+                if (!isDraggingSubtitles) {
+                    subtitleSettings = saved
+                }
+            }
+        }
+
+        fun updateSubtitleSettings(next: SubtitleSettings) {
+            val clamped = next.clamped()
+            subtitleSettings = clamped
+            ioScope.launch { repository.saveSubtitleSettings(clamped) }
+        }
 
         var aspectMode by rememberSaveable { mutableStateOf(AspectMode.BEST_FIT) }
         var currentSpeed by remember { mutableFloatStateOf(1.0f) }
@@ -577,6 +608,10 @@ class VideoPlayerActivity : ComponentActivity() {
                     isPlaying = playing
                 }
 
+                override fun onCues(cueGroup: CueGroup) {
+                    currentRawCues = cueGroup.cues
+                }
+
                 override fun onTracksChanged(tracks: Tracks) {
                     availableTracks = tracks
                     val videoTrack = tracks.groups
@@ -608,7 +643,7 @@ class VideoPlayerActivity : ComponentActivity() {
         }
 
         // Initialize upstream download session and prepare MediaSource
-        LaunchedEffect(request, reloadNonce, fallbackToFfmpegExtractor) {
+        LaunchedEffect(request, reloadNonce, fallbackToFfmpegExtractor, subtitleSettings.useLibassForAss) {
             errorMessage = null
             isBuffering = true
             if (isLocalUri) {
@@ -617,11 +652,14 @@ class VideoPlayerActivity : ComponentActivity() {
                     .setUri(Uri.parse(request.url))
                     .setSubtitleConfigurations(externalSubtitles)
                     .build()
-                val source = DefaultMediaSourceFactory(
-                    DefaultDataSource.Factory(context),
-                    SmartExtractorsFactory(null)
-                ).withFfmpegSubtitles(DefaultDataSource.Factory(context))
-                    .createMediaSource(item)
+                val localFactory = DefaultDataSource.Factory(context)
+                val baseFactory = DefaultMediaSourceFactory(localFactory, SmartExtractorsFactory(null))
+                val mediaSourceFactory = if (subtitleSettings.useLibassForAss) {
+                    baseFactory.withFfmpegSubtitles(localFactory)
+                } else {
+                    baseFactory
+                }
+                val source = mediaSourceFactory.createMediaSource(item)
                 player.setMediaSource(source, resumePositionMs.coerceAtLeast(0L))
                 player.prepare()
                 player.playWhenReady = true
@@ -642,7 +680,8 @@ class VideoPlayerActivity : ComponentActivity() {
                     session = s,
                     request = request,
                     externalSubtitles = externalSubtitles,
-                    forceFfmpegExtractor = fallbackToFfmpegExtractor
+                    forceFfmpegExtractor = fallbackToFfmpegExtractor,
+                    useLibassForAss = subtitleSettings.useLibassForAss
                 )
                 player.setMediaSource(source, resumePositionMs.coerceAtLeast(0L))
                 player.prepare()
@@ -669,9 +708,9 @@ class VideoPlayerActivity : ComponentActivity() {
         }
 
         // Auto-hide controls & overlays
-        LaunchedEffect(controlsVisible, isPlaying, showAudioDialog, showSubtitleDialog, showAspectDialog, showSpeedDialog, showInfoDialog) {
-            val modalOpen = showAudioDialog || showSubtitleDialog || showAspectDialog || showSpeedDialog || showInfoDialog
-            if (controlsVisible && isPlaying && !modalOpen) {
+        LaunchedEffect(controlsVisible, isPlaying, isDraggingSubtitles, showAudioDialog, showSubtitleDialog, showSubtitleSettingsDialog, showAspectDialog, showSpeedDialog, showInfoDialog) {
+            val modalOpen = showAudioDialog || showSubtitleDialog || showSubtitleSettingsDialog || showAspectDialog || showSpeedDialog || showInfoDialog
+            if (controlsVisible && isPlaying && !modalOpen && !isDraggingSubtitles) {
                 delay(4000)
                 controlsVisible = false
             }
@@ -741,9 +780,10 @@ class VideoPlayerActivity : ComponentActivity() {
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .pointerInput(isLocked) {
+                .pointerInput(isLocked, isDraggingSubtitles) {
                     detectTapGestures(
                         onTap = {
+                            if (isDraggingSubtitles) return@detectTapGestures
                             if (isLocked) {
                                 unlockHintVisible = !unlockHintVisible
                             } else {
@@ -751,7 +791,7 @@ class VideoPlayerActivity : ComponentActivity() {
                             }
                         },
                         onDoubleTap = { offset ->
-                            if (isLocked) return@detectTapGestures
+                            if (isLocked || isDraggingSubtitles) return@detectTapGestures
                             val isLeft = offset.x < size.width / 2f
                             if (isLeft) {
                                 performSkip(-10_000L)
@@ -766,9 +806,10 @@ class VideoPlayerActivity : ComponentActivity() {
                         }
                     )
                 }
-                .pointerInput(isLocked, totalDurationMs) {
+                .pointerInput(isLocked, isDraggingSubtitles, totalDurationMs) {
                     detectDragGestures(
                         onDragStart = {
+                            if (isDraggingSubtitles) return@detectDragGestures
                             dragAxis = DragGestureAxis.NONE
                             dragAccumX = 0f
                             volumeFractionAccum = 0f
@@ -782,7 +823,7 @@ class VideoPlayerActivity : ComponentActivity() {
                             swipeVolumePct = null
                         },
                         onDragEnd = {
-                            if (dragAxis == DragGestureAxis.HORIZONTAL_SEEK && !isLocked) {
+                            if (dragAxis == DragGestureAxis.HORIZONTAL_SEEK && !isLocked && !isDraggingSubtitles) {
                                 player.seekTo(dragTargetSeekMs)
                             }
                             dragAxis = DragGestureAxis.NONE
@@ -791,7 +832,7 @@ class VideoPlayerActivity : ComponentActivity() {
                             swipeVolumePct = null
                         },
                         onDrag = { change, dragAmount ->
-                            if (isLocked) return@detectDragGestures
+                            if (isLocked || isDraggingSubtitles) return@detectDragGestures
                             change.consume()
 
                             if (dragAxis == DragGestureAxis.NONE) {
@@ -851,21 +892,56 @@ class VideoPlayerActivity : ComponentActivity() {
                     )
                 }
         ) {
-            // Video & Subtitle surface
+            // Video surface (built-in SubtitleView hidden; custom SubtitleView below controls size, transparency & position)
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         this.player = player
                         useController = false
                         keepScreenOn = true
+                        subtitleView?.visibility = View.GONE
                     }
                 },
                 update = { view ->
                     view.resizeMode = aspectMode.resizeMode
+                    view.subtitleView?.visibility = View.GONE
                 },
                 modifier = aspectMode.ratio
                     ?.let { Modifier.align(Alignment.Center).aspectRatio(it) }
                     ?: Modifier.fillMaxSize()
+            )
+
+            // Custom positioned & styled SubtitleView (supports transparent background, size, and any screen location)
+            AndroidView(
+                factory = { ctx -> SubtitleView(ctx) },
+                update = { subView ->
+                    val useEmbedded = subtitleSettings.useLibassForAss
+                    subView.setApplyEmbeddedStyles(useEmbedded)
+                    subView.setApplyEmbeddedFontSizes(useEmbedded)
+                    subView.setStyle(SubtitleCueTransformer.buildCaptionStyle(subtitleSettings))
+                    subView.setFractionalTextSize(SubtitleCueTransformer.computeFractionalTextSize(subtitleSettings))
+
+                    val sourceCues = when {
+                        subtitlesDisabled && !isDraggingSubtitles -> emptyList()
+                        isDraggingSubtitles && currentRawCues.isEmpty() -> listOf(
+                            Cue.Builder()
+                                .setText("Drag anywhere to move subtitles\nPinch or tap - / + to resize")
+                                .build()
+                        )
+                        else -> currentRawCues
+                    }
+
+                    if (SubtitleCueTransformer.hasFullFrameBitmap(sourceCues)) {
+                        subView.translationX = (subtitleSettings.horizontalPosition - 0.50f) * subView.width * 0.8f
+                        subView.translationY = (subtitleSettings.verticalPosition - 0.90f) * subView.height * 0.8f
+                        subView.setCues(sourceCues)
+                    } else {
+                        subView.translationX = 0f
+                        subView.translationY = 0f
+                        subView.setCues(SubtitleCueTransformer.applyToCues(sourceCues, subtitleSettings))
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
             )
 
             // Double-tap -10s / +10s overlays
@@ -1031,9 +1107,108 @@ class VideoPlayerActivity : ComponentActivity() {
                 }
             }
 
+            // Interactive drag-to-place & pinch-to-resize subtitle overlay
+            if (isDraggingSubtitles && !inPipMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextH = subtitleSettings.horizontalPosition + (pan.x / size.width.coerceAtLeast(1))
+                                val nextV = subtitleSettings.verticalPosition + (pan.y / size.height.coerceAtLeast(1))
+                                val nextScale = subtitleSettings.textSizeScale * zoom
+                                updateSubtitleSettings(
+                                    subtitleSettings.copy(
+                                        horizontalPosition = nextH,
+                                        verticalPosition = nextV,
+                                        textSizeScale = nextScale
+                                    )
+                                )
+                            }
+                        }
+                ) {
+                    Surface(
+                        color = Color(0xDD101624),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                            .padding(top = 12.dp, start = 12.dp, end = 12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val xPct = (subtitleSettings.horizontalPosition * 100f).roundToInt()
+                            val yPct = (subtitleSettings.verticalPosition * 100f).roundToInt()
+                            val sPct = (subtitleSettings.textSizeScale * 100f).roundToInt()
+                            val bgPct = (subtitleSettings.backgroundOpacity * 100f).roundToInt()
+                            Text(
+                                text = "Drag subtitles anywhere • X:$xPct% Y:$yPct% • Size:$sPct%",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.Tune,
+                                    label = "Size -",
+                                    onClick = {
+                                        updateSubtitleSettings(
+                                            subtitleSettings.copy(textSizeScale = subtitleSettings.textSizeScale - 0.12f)
+                                        )
+                                    }
+                                )
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.Tune,
+                                    label = "Size +",
+                                    onClick = {
+                                        updateSubtitleSettings(
+                                            subtitleSettings.copy(textSizeScale = subtitleSettings.textSizeScale + 0.12f)
+                                        )
+                                    }
+                                )
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.Subtitles,
+                                    label = if (bgPct == 0) "BG: Transparent" else "BG: $bgPct%",
+                                    onClick = {
+                                        val nextBg = when {
+                                            subtitleSettings.backgroundOpacity < 0.05f -> 0.25f
+                                            subtitleSettings.backgroundOpacity < 0.40f -> 0.50f
+                                            subtitleSettings.backgroundOpacity < 0.70f -> 0.80f
+                                            else -> 0f
+                                        }
+                                        updateSubtitleSettings(subtitleSettings.copy(backgroundOpacity = nextBg))
+                                    }
+                                )
+                                ToolbarChipButton(
+                                    icon = Icons.Rounded.RestartAlt,
+                                    label = "Reset",
+                                    onClick = { updateSubtitleSettings(SubtitleSettings()) }
+                                )
+                                Button(onClick = {
+                                    isDraggingSubtitles = false
+                                    controlsVisible = true
+                                }) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Done")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Main VLC-style Controller Overlay
             AnimatedVisibility(
-                visible = controlsVisible && !isLocked && !inPipMode,
+                visible = controlsVisible && !isLocked && !inPipMode && !isDraggingSubtitles,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
@@ -1196,10 +1371,12 @@ class VideoPlayerActivity : ComponentActivity() {
                             )
                         }
 
-                        // VLC bottom action bar: Audio • Subtitles • Aspect Ratio • Speed • Rotate
+                        // VLC bottom action bar: Audio • Subtitles • Sub Style • Aspect Ratio • Speed • Rotate
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             ToolbarChipButton(
@@ -1213,11 +1390,14 @@ class VideoPlayerActivity : ComponentActivity() {
                                 onClick = { showSubtitleDialog = true }
                             )
                             ToolbarChipButton(
+                                icon = Icons.Rounded.Tune,
+                                label = "Sub Style",
+                                onClick = { showSubtitleSettingsDialog = true }
+                            )
+                            ToolbarChipButton(
                                 icon = Icons.Rounded.AspectRatio,
                                 label = aspectMode.shortLabel,
                                 onClick = {
-                                    // Tap cycles quickly like VLC; sheet option also available inside or via speed/info?
-                                    // Better: open Aspect Ratio picker so user sees all modes AND has 1-tap selection!
                                     showAspectDialog = true
                                 }
                             )
@@ -1280,7 +1460,33 @@ class VideoPlayerActivity : ComponentActivity() {
                 onPickExternalSubtitle = {
                     subtitlePicker.launch(arrayOf("*/*"))
                 },
+                onOpenSubtitleSettings = {
+                    showSubtitleSettingsDialog = true
+                },
                 onDismiss = { showSubtitleDialog = false }
+            )
+        }
+
+        if (showSubtitleSettingsDialog) {
+            SubtitleSettingsDialog(
+                settings = subtitleSettings,
+                onUpdateSettings = { next ->
+                    if (next.useLibassForAss != subtitleSettings.useLibassForAss) {
+                        resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+                    }
+                    updateSubtitleSettings(next)
+                },
+                onEnterDragPositionMode = {
+                    controlsVisible = false
+                    isDraggingSubtitles = true
+                },
+                onResetDefaults = {
+                    if (subtitleSettings.useLibassForAss) {
+                        resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+                    }
+                    updateSubtitleSettings(SubtitleSettings())
+                },
+                onDismiss = { showSubtitleSettingsDialog = false }
             )
         }
 
@@ -1361,7 +1567,8 @@ class VideoPlayerActivity : ComponentActivity() {
         session: DownloadEndpointSession,
         request: StreamRequest,
         externalSubtitles: List<MediaItem.SubtitleConfiguration>,
-        forceFfmpegExtractor: Boolean
+        forceFfmpegExtractor: Boolean,
+        useLibassForAss: Boolean
     ): MediaSource {
         val item = MediaItem.Builder()
             .setUri(Uri.parse(session.resolvedUrl))
@@ -1390,9 +1597,12 @@ class VideoPlayerActivity : ComponentActivity() {
             }
             else -> {
                 val dataFactory = DownloadEndpointDataSource.Factory(session)
-                DefaultMediaSourceFactory(dataFactory, SmartExtractorsFactory(session))
-                    .withFfmpegSubtitles(dataFactory)
-                    .createMediaSource(item)
+                val baseFactory = DefaultMediaSourceFactory(dataFactory, SmartExtractorsFactory(session))
+                if (useLibassForAss) {
+                    baseFactory.withFfmpegSubtitles(dataFactory).createMediaSource(item)
+                } else {
+                    baseFactory.createMediaSource(item)
+                }
             }
         }
     }

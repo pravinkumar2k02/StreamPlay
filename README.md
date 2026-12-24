@@ -20,7 +20,7 @@ StreamPlay's `DownloadEndpointSession` + `SmartExtractorsFactory` solves all fou
 
 - **Play / Pause** (tap toggle, center control, audio focus & headset-unplug auto-pause)
 - **Skip ±10 Seconds** (dedicated `-10s` / `+10s` buttons, double-tap left/right screen halves with cumulative counter, and horizontal swipe scrubbing)
-- **Subtitles** (embedded MKV/MP4 SRT, ASS/SSA via `libass`, PGS, VobSub, WebVTT, Off toggle, plus external `.srt` / `.ass` / `.vtt` file picker)
+- **Subtitles** (embedded MKV/MP4 SRT, ASS/SSA via `libass` or customizable text cues, PGS, VobSub, WebVTT, Off toggle, external `.srt` / `.ass` / `.vtt` file picker, plus persisted **Subtitle Appearance & Position** settings: transparent or adjustable background opacity, subtitle size `60%–200%`, vertical/horizontal placement presets & sliders, and interactive **Move / Drag on Video** with pinch-to-resize)
 - **Audio Track Selection** (switch embedded multi-language / surround audio tracks + Auto / FFmpeg / Hardware decoder selector via NextLib FFmpeg decoders)
 - **Aspect Ratio** (`Best fit`, `Fit screen (crop)`, `Fill / stretch`, `16:9`, `4:3`, `21:9`, `18:9`, `1:1`)
 - **Additional Controls**: Left/right vertical swipe for brightness & volume, playback speed (`0.5x`–`2.0x`), screen lock, landscape/portrait rotate, Picture-in-Picture (PiP), and live Stream Diagnostics + local HTTP bridge for external players.

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -221,6 +222,7 @@ fun SubtitleTrackDialog(
     onDisableSubtitles: () -> Unit,
     onSelectTrack: (TrackGroup, Int) -> Unit,
     onPickExternalSubtitle: () -> Unit,
+    onOpenSubtitleSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -282,6 +284,18 @@ fun SubtitleTrackDialog(
                     Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Load Subtitle File (.srt / .ass / .vtt)")
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenSubtitleSettings()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Subtitle Appearance, Size & Position")
                 }
             }
         },
