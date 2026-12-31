@@ -28,11 +28,11 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -85,13 +85,10 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -110,8 +107,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -159,6 +159,7 @@ import com.streamplay.app.stream.SmartExtractorsFactory
 import com.streamplay.app.stream.StreamOpenException
 import com.streamplay.app.stream.StreamRequest
 import com.streamplay.app.stream.StreamStats
+import com.streamplay.app.ui.theme.GradientButton
 import com.streamplay.app.ui.theme.StreamPlayTheme
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
@@ -491,6 +492,7 @@ class VideoPlayerActivity : ComponentActivity() {
         var bufferedPositionMs by remember { mutableLongStateOf(0L) }
 
         var controlsVisible by remember { mutableStateOf(true) }
+        var bottomControlsHeightPx by remember { mutableStateOf(0) }
         var isLocked by remember { mutableStateOf(false) }
         var unlockHintVisible by remember { mutableStateOf(false) }
 
@@ -623,7 +625,7 @@ class VideoPlayerActivity : ComponentActivity() {
                         }
                     if (videoTrack != null) {
                         val res = if (videoTrack.width > 0 && videoTrack.height > 0) "${videoTrack.width}×${videoTrack.height}" else null
-                        val codec = videoTrack.sampleMimeType?.substringAfter('/')?.uppercase()
+                        val codec = friendlyCodecName(videoTrack.sampleMimeType)
                         videoFormatLabel = listOfNotNull(res, codec).joinToString(" • ").takeIf { it.isNotBlank() }
                     }
                 }
@@ -941,8 +943,12 @@ class VideoPlayerActivity : ComponentActivity() {
                         subView.translationY = (subtitleSettings.verticalPosition - 0.90f) * subView.height * 0.8f
                         subView.setCues(sourceCues)
                     } else {
+                        // Lift bottom subtitles clear of the seek bar and toolbar while they are on screen.
+                        val controlsShown = controlsVisible && !isLocked && !inPipMode && !isDraggingSubtitles
+                        val position = subtitleSettings.verticalPosition
+                        val overlap = position * subView.height - (subView.height - bottomControlsHeightPx)
                         subView.translationX = 0f
-                        subView.translationY = 0f
+                        subView.translationY = if (controlsShown && position > 0.70f) -overlap.coerceAtLeast(0f) else 0f
                         subView.setCues(SubtitleCueTransformer.applyToCues(sourceCues, subtitleSettings))
                     }
                 },
@@ -1062,11 +1068,13 @@ class VideoPlayerActivity : ComponentActivity() {
             // Error Overlay
             errorMessage?.let { msg ->
                 Surface(
-                    color = Color(0xEE101624),
-                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xF2151321),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(24.dp)
+                        .widthIn(max = 520.dp)
                 ) {
                     Column(
                         modifier = Modifier
@@ -1078,18 +1086,21 @@ class VideoPlayerActivity : ComponentActivity() {
                         Spacer(Modifier.height(10.dp))
                         Text("Stream Playback Error", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
                         Spacer(Modifier.height(8.dp))
-                        Text(msg, color = Color(0xFFD1D9E6), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
+                        Text(msg, color = Color(0xFFD7D3E8), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(18.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Button(onClick = {
-                                errorMessage = null
-                                resumePositionMs = player.currentPosition.coerceAtLeast(0L)
-                                sessionResetNonce++
-                                reloadNonce++
-                            }) {
+                            GradientButton(
+                                onClick = {
+                                    errorMessage = null
+                                    resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+                                    sessionResetNonce++
+                                    reloadNonce++
+                                },
+                                minHeight = 40.dp
+                            ) {
                                 Text("Retry Stream")
                             }
                             if (!isLocalUri) {
@@ -1145,8 +1156,8 @@ class VideoPlayerActivity : ComponentActivity() {
                         }
                 ) {
                     Surface(
-                        color = Color(0xDD101624),
-                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xE6151321),
+                        shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
@@ -1232,6 +1243,7 @@ class VideoPlayerActivity : ComponentActivity() {
             ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val isCompact = maxWidth < 560.dp
+                    val isNarrow = maxWidth < 340.dp
 
                     // Top gradient & bar (2 balanced rows on narrow portrait so title never gets crushed)
                     Column(
@@ -1287,7 +1299,7 @@ class VideoPlayerActivity : ComponentActivity() {
                             ) {
                                 Text(
                                     text = streamSubtitle ?: "Local Playback",
-                                    color = Color(0xFF94A3B8),
+                                    color = Color(0xFFB9B3D0),
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1319,7 +1331,7 @@ class VideoPlayerActivity : ComponentActivity() {
                                     streamSubtitle?.let { sub ->
                                         Text(
                                             text = sub,
-                                            color = Color(0xFF94A3B8),
+                                            color = Color(0xFFB9B3D0),
                                             fontSize = 11.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -1343,54 +1355,47 @@ class VideoPlayerActivity : ComponentActivity() {
                         }
                     }
 
-                    // Center VLC Play / Pause & -10s / +10s controls
+                    // Center Play / Pause & -10s / +10s controls
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (isCompact) 18.dp else 36.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (isCompact) 24.dp else 40.dp)
                     ) {
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.50f),
-                            shape = CircleShape
-                        ) {
-                            IconButton(
-                                onClick = { performSkip(-10_000L) },
-                                modifier = Modifier.size(if (isCompact) 48.dp else 56.dp)
-                            ) {
-                                Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", tint = Color.White, modifier = Modifier.size(if (isCompact) 30.dp else 34.dp))
-                            }
-                        }
+                        GlassButton(
+                            icon = Icons.Rounded.Replay10,
+                            description = "Back 10 seconds",
+                            size = if (isCompact) 50.dp else 58.dp,
+                            iconSize = if (isCompact) 30.dp else 34.dp,
+                            onClick = { performSkip(-10_000L) }
+                        )
 
-                        FilledIconButton(
+                        PlayButton(
                             onClick = { if (player.isPlaying) player.pause() else player.play() },
-                            modifier = Modifier.size(if (isCompact) 64.dp else 72.dp)
+                            size = if (isCompact) 70.dp else 80.dp
                         ) {
                             if (isBuffering && errorMessage == null) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(if (isCompact) 30.dp else 34.dp),
                                     strokeWidth = 3.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
+                                    color = Color.White
                                 )
                             } else {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (isPlaying) "Pause" else "Play",
-                                    modifier = Modifier.size(if (isCompact) 36.dp else 40.dp)
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isCompact) 38.dp else 44.dp)
                                 )
                             }
                         }
 
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.50f),
-                            shape = CircleShape
-                        ) {
-                            IconButton(
-                                onClick = { performSkip(10_000L) },
-                                modifier = Modifier.size(if (isCompact) 48.dp else 56.dp)
-                            ) {
-                                Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(if (isCompact) 30.dp else 34.dp))
-                            }
-                        }
+                        GlassButton(
+                            icon = Icons.Rounded.Forward10,
+                            description = "Forward 10 seconds",
+                            size = if (isCompact) 50.dp else 58.dp,
+                            iconSize = if (isCompact) 30.dp else 34.dp,
+                            onClick = { performSkip(10_000L) }
+                        )
                     }
 
                     // Bottom gradient, seekbar & VLC toolbar
@@ -1398,6 +1403,7 @@ class VideoPlayerActivity : ComponentActivity() {
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
+                            .onSizeChanged { bottomControlsHeightPx = it.height }
                             .background(
                                 Brush.verticalGradient(
                                     listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
@@ -1407,8 +1413,6 @@ class VideoPlayerActivity : ComponentActivity() {
                             .padding(horizontal = if (isCompact) 12.dp else 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 4.dp)
                     ) {
-                        val safeMax = maxOf(1f, totalDurationMs.toFloat())
-                        val safePos = currentPositionMs.toFloat().coerceIn(0f, safeMax)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -1419,22 +1423,17 @@ class VideoPlayerActivity : ComponentActivity() {
                                 fontSize = if (isCompact) 11.sp else 12.sp,
                                 fontFamily = FontFamily.Monospace
                             )
-                            Slider(
-                                value = safePos,
-                                onValueChange = { newPos ->
-                                    val target = newPos.toLong()
+                            SeekBar(
+                                positionMs = currentPositionMs,
+                                bufferedMs = bufferedPositionMs,
+                                durationMs = totalDurationMs,
+                                onSeek = { target ->
                                     currentPositionMs = target
                                     player.seekTo(target)
                                 },
-                                valueRange = 0f..safeMax,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = if (isCompact) 6.dp else 10.dp),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                                )
+                                    .padding(horizontal = if (isCompact) 2.dp else 6.dp)
                             )
                             Text(
                                 text = if (totalDurationMs > 0L) formatDurationMs(totalDurationMs) else "--:--",
@@ -1444,97 +1443,32 @@ class VideoPlayerActivity : ComponentActivity() {
                             )
                         }
 
-                        if (isCompact) {
-                            // Clean 3x2 grid in portrait so all 6 controls stay visible without scrolling
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    ToolbarChipButton(
-                                        icon = Icons.Rounded.Audiotrack,
-                                        label = "Audio",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { showAudioDialog = true }
-                                    )
-                                    ToolbarChipButton(
-                                        icon = Icons.Rounded.Subtitles,
-                                        label = "Subtitles",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { showSubtitleDialog = true }
-                                    )
-                                    ToolbarChipButton(
-                                        icon = Icons.Rounded.Tune,
-                                        label = "Sub Style",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { showSubtitleSettingsDialog = true }
-                                    )
+                        // One row when the labels fit, two rows of three on very narrow or large-text screens.
+                        val oneRow = !isNarrow && LocalDensity.current.fontScale <= 1.15f
+                        val actions: List<Triple<ImageVector, String, () -> Unit>> = listOf(
+                            Triple(Icons.Rounded.Audiotrack, "Audio") { showAudioDialog = true },
+                            Triple(Icons.Rounded.Subtitles, "Subtitles") { showSubtitleDialog = true },
+                            Triple(Icons.Rounded.Tune, "Sub style") { showSubtitleSettingsDialog = true },
+                            Triple(Icons.Rounded.AspectRatio, aspectMode.shortLabel) { showAspectDialog = true },
+                            Triple(Icons.Rounded.Speed, "${currentSpeed}x") { showSpeedDialog = true },
+                            Triple(Icons.Rounded.ScreenRotation, "Rotate", onToggleOrientation)
+                        )
+                        Surface(
+                            color = Color.White.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .widthIn(max = 560.dp)
+                                .fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
+                                actions.chunked(if (oneRow) actions.size else 3).forEach { row ->
+                                    Row(modifier = Modifier.fillMaxWidth()) {
+                                        row.forEach { (icon, label, onClick) ->
+                                            ToolbarAction(icon, label, Modifier.weight(1f), onClick)
+                                        }
+                                    }
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    ToolbarChipButton(
-                                        icon = Icons.Rounded.AspectRatio,
-                                        label = aspectMode.shortLabel,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { showAspectDialog = true }
-                                    )
-                                    ToolbarChipButton(
-                                        icon = Icons.Rounded.Speed,
-                                        label = "${currentSpeed}x",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { showSpeedDialog = true }
-                                    )
-                                    ToolbarChipButton(
-                                        icon = Icons.Rounded.ScreenRotation,
-                                        label = "Rotate",
-                                        modifier = Modifier.weight(1f),
-                                        onClick = onToggleOrientation
-                                    )
-                                }
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ToolbarChipButton(
-                                    icon = Icons.Rounded.Audiotrack,
-                                    label = "Audio",
-                                    onClick = { showAudioDialog = true }
-                                )
-                                ToolbarChipButton(
-                                    icon = Icons.Rounded.Subtitles,
-                                    label = "Subtitles",
-                                    onClick = { showSubtitleDialog = true }
-                                )
-                                ToolbarChipButton(
-                                    icon = Icons.Rounded.Tune,
-                                    label = "Sub Style",
-                                    onClick = { showSubtitleSettingsDialog = true }
-                                )
-                                ToolbarChipButton(
-                                    icon = Icons.Rounded.AspectRatio,
-                                    label = aspectMode.shortLabel,
-                                    onClick = { showAspectDialog = true }
-                                )
-                                ToolbarChipButton(
-                                    icon = Icons.Rounded.Speed,
-                                    label = "${currentSpeed}x",
-                                    onClick = { showSpeedDialog = true }
-                                )
-                                ToolbarChipButton(
-                                    icon = Icons.Rounded.ScreenRotation,
-                                    label = "Rotate",
-                                    onClick = onToggleOrientation
-                                )
                             }
                         }
                     }
@@ -1651,8 +1585,9 @@ class VideoPlayerActivity : ComponentActivity() {
     @Composable
     private fun HudPill(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
         Surface(
-            color = Color.Black.copy(alpha = 0.78f),
-            shape = RoundedCornerShape(14.dp),
+            color = Color(0xE6121019),
+            shape = CircleShape,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
             modifier = modifier
         ) {
             Row(
@@ -1666,7 +1601,7 @@ class VideoPlayerActivity : ComponentActivity() {
 
     @Composable
     private fun ToolbarChipButton(
-        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        icon: ImageVector,
         label: String,
         modifier: Modifier = Modifier,
         onClick: () -> Unit
@@ -1674,7 +1609,7 @@ class VideoPlayerActivity : ComponentActivity() {
         Surface(
             onClick = onClick,
             color = Color.White.copy(alpha = 0.14f),
-            shape = RoundedCornerShape(10.dp),
+            shape = CircleShape,
             modifier = modifier
         ) {
             Row(

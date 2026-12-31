@@ -30,6 +30,8 @@ Copy-Item (Join-Path $root 'target\release\StreamPlay.exe') $folder -Force
 Copy-Item (Join-Path $root 'vendor\mpv\libmpv-2.dll') $folder -Force
 Copy-Item (Join-Path $root 'vendor\mpv\LICENSE.LGPL.txt') (Join-Path $folder 'libmpv-LICENSE.LGPL.txt') -Force
 Copy-Item (Join-Path $root 'vendor\mpv\SOURCE.txt') (Join-Path $folder 'libmpv-SOURCE.txt') -Force
+# The licence of the font built into the program.
+Copy-Item (Join-Path $root 'app\assets\fonts\OFL.txt') (Join-Path $folder 'PlusJakartaSans-OFL.txt') -Force
 # In a folder of its own, so that the loader a graphics driver installed is used when there is one.
 $fallback = Join-Path $folder 'fallback'
 New-Item -ItemType Directory -Force $fallback | Out-Null
@@ -49,6 +51,9 @@ Video playback is done by libmpv (mpv and FFmpeg), used under the LGPL and loade
 libmpv-2.dll, which you may replace with another build. See libmpv-LICENSE.LGPL.txt and
 libmpv-SOURCE.txt.
 
+The interface font is Plus Jakarta Sans, under the SIL Open Font License
+(PlusJakartaSans-OFL.txt).
+
 fallback\vulkan-1.dll is the Khronos Vulkan loader, used only on a PC whose graphics driver did
 not install one. See fallback\VulkanRT-License.txt.
 
@@ -56,7 +61,7 @@ https://github.com/pravinkumar2k02/StreamPlay
 "@
 
 if (Test-Path $zip) { Remove-Item $zip -Force }
-$files = 'StreamPlay.exe', 'libmpv-2.dll', 'libmpv-LICENSE.LGPL.txt', 'libmpv-SOURCE.txt', 'README.txt', 'fallback'
+$files = 'StreamPlay.exe', 'libmpv-2.dll', 'libmpv-LICENSE.LGPL.txt', 'libmpv-SOURCE.txt', 'PlusJakartaSans-OFL.txt', 'README.txt', 'fallback'
 # The files are named one by one so that a data folder is never put into the zip.
 Compress-Archive -Path ($files | ForEach-Object { Join-Path $folder $_ }) -DestinationPath $zip
 

@@ -9,7 +9,10 @@ mod web;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, TextureHandle, Vec2};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Margin, Rect, RichText, Role, Sense, TextFormat, TextureHandle, Vec2, WidgetInfo,
+    text::LayoutJob,
+};
 use eframe::glow;
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
@@ -37,7 +40,7 @@ enum Tab {
 
 const TABS: [(Tab, MaterialIcon, &str); 3] = [
     (Tab::Stream, ICON_PLAY_CIRCLE, "Stream"),
-    (Tab::Web, ICON_LANGUAGE, "Web Catcher"),
+    (Tab::Web, ICON_TRAVEL_EXPLORE, "Web Catcher"),
     (Tab::Settings, ICON_SETTINGS, "Settings"),
 ];
 
@@ -193,22 +196,29 @@ impl App {
     }
 
     fn nav_item(&mut self, ui: &mut egui::Ui, tab: Tab, icon: MaterialIcon, label: &str, width: f32) {
-        let colors = theme::palette(ui.ctx());
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 50.0), Sense::click());
+        let colors = theme::of(ui);
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 56.0), Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         let selected = self.tab == tab;
-        let pill = egui::Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 16.0), Vec2::new(54.0, 28.0));
+        let pill = Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 18.0), Vec2::new(60.0, 30.0));
         if selected {
-            ui.painter().rect_filled(pill, 14, colors.primary_container);
-        } else if response.hovered() {
-            ui.painter().rect_filled(pill, 14, colors.surface_variant);
+            ui.painter().rect_filled(pill, 15, colors.secondary_container);
+        } else if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(pill, 15, colors.surface_variant);
         }
-        let color = if selected { colors.on_surface } else { colors.muted };
-        ui.painter().text(pill.center(), Align2::CENTER_CENTER, icon.codepoint, FontId::proportional(20.0), color);
+        let ink = if selected { colors.on_secondary_container } else { colors.muted };
+        let font = FontId::new(20.0, icon.font_family());
+        ui.painter().text(pill.center(), Align2::CENTER_CENTER, icon.codepoint, font, ink);
+        let (family, color) = if selected {
+            (theme::semibold(), colors.secondary)
+        } else {
+            (egui::FontFamily::Proportional, colors.muted)
+        };
         ui.painter().text(
-            rect.center_bottom() - Vec2::new(0.0, 8.0),
+            rect.center_bottom() - Vec2::new(0.0, 10.0),
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(12.0),
+            FontId::new(12.0, family),
             color,
         );
         if response.clicked() {
@@ -216,28 +226,47 @@ impl App {
         }
     }
 
-    fn shell(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let colors = theme::palette(ui.ctx());
-        let wide = ui.available_width() >= 600.0;
-        let bar = |fill: Color32| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(10, 6));
-
-        egui::Panel::top("app-bar").frame(bar(colors.surface)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(26.0)).corner_radius(7));
-                ui.label(RichText::new("StreamPlay").size(18.0).strong());
-            });
+    /// The logo and the two-colour name.
+    fn brand_bar(&self, ui: &mut egui::Ui) {
+        let colors = theme::of(ui);
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(32.0)).corner_radius(9));
+            ui.add_space(2.0);
+            let font = FontId::new(21.0, theme::extrabold());
+            let mut name = LayoutJob::default();
+            name.append("Stream", 0.0, TextFormat::simple(font.clone(), colors.on_surface));
+            theme::gradient_text(&mut name, "Play", &font);
+            ui.label(name);
         });
+    }
+
+    fn shell(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let colors = theme::of(ui);
+        let wide = ui.available_width() >= 600.0;
+        theme::backdrop(ui.painter(), ui.max_rect(), ui.visuals().dark_mode);
+        let bar = |fill: Color32| egui::Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));
+
+        egui::Panel::top("app-bar")
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(Margin::symmetric(16, 10)))
+            .show(ui, |ui| self.brand_bar(ui));
         if wide {
-            egui::Panel::left("rail").resizable(false).exact_size(96.0).frame(bar(colors.surface)).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(8.0);
-                    for (tab, icon, label) in TABS {
-                        self.nav_item(ui, tab, icon, label, 84.0);
-                    }
+            egui::Panel::left("rail")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(96.0)
+                .frame(bar(colors.container).corner_radius(egui::CornerRadius { ne: 24, ..Default::default() }))
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(8.0);
+                        for (tab, icon, label) in TABS {
+                            self.nav_item(ui, tab, icon, label, 84.0);
+                            ui.add_space(4.0);
+                        }
+                    });
                 });
-            });
         } else {
-            egui::Panel::bottom("tabs").frame(bar(colors.surface)).show(ui, |ui| {
+            egui::Panel::bottom("tabs").show_separator_line(false).frame(bar(colors.container)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let width = ui.available_width() / TABS.len() as f32;
@@ -252,8 +281,7 @@ impl App {
             self.web.hide();
         }
         let margin = if self.tab == Tab::Web { 8 } else { 14 };
-        let central = egui::Frame::new().fill(colors.background).inner_margin(margin);
-        egui::CentralPanel::default().frame(central).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(ui, |ui| {
             if let Some(notice) = &self.notice {
                 let mut dismissed = false;
                 ui.horizontal_wrapped(|ui| {
@@ -272,7 +300,7 @@ impl App {
                     }
                 }
                 Tab::Stream => {
-                    let action = column(ui, |ui| self.home.ui(ui, &self.logo, &self.store.data().recents));
+                    let action = column(ui, |ui| self.home.ui(ui, &self.store.data().recents));
                     match action {
                         Some(HomeAction::Play(request, start_ms)) => self.play(request, start_ms),
                         Some(HomeAction::PickLocalFile) => self.pick_local_file(),
@@ -292,7 +320,7 @@ impl App {
             self.cache_bytes = cache_size(&self.paths.stream_cache());
             self.cache_checked = Some(Instant::now());
         }
-        let action = column(ui, |ui| settings::ui(ui, self.store.data().theme, self.cache_bytes));
+        let action = column(ui, |ui| settings::ui(ui, self.store.data().theme, self.cache_bytes, &self.logo));
         let saved = match action {
             Some(SettingsAction::Theme(mode)) => {
                 theme::apply(ui.ctx(), mode);
@@ -317,7 +345,7 @@ fn column<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            let width = ui.available_width().min(760.0);
+            let width = ui.available_width().min(700.0);
             let side = (ui.available_width() - width) / 2.0;
             ui.horizontal_top(|ui| {
                 ui.add_space(side);

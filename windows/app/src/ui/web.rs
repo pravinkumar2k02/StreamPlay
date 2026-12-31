@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use eframe::egui::{self, Key, RichText, TextEdit, Vec2};
+use eframe::egui::{self, Align, Align2, FontId, Id, Key, Layout, Margin, RichText, Sense, Vec2};
 use egui_material_icons::icons::*;
 use streamplay_core::request::{DEFAULT_USER_AGENT, StreamRequest, is_http_url};
 use streamplay_core::sniffer;
@@ -222,6 +222,19 @@ fn hook(core: &ICoreWebView2, reporter: &Reporter) -> windows::core::Result<()> 
     unsafe { core.add_HistoryChanged(&history, &mut token) }
 }
 
+/// A numbered line of the instructions.
+fn step(ui: &mut egui::Ui, number: usize, text: &str) {
+    let colors = theme::of(ui);
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 14.0, colors.secondary_container);
+        let font = FontId::new(13.0, theme::bold());
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, number, font, colors.on_secondary_container);
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(text).wrap());
+    });
+}
+
 impl WebCatcher {
     pub fn new(paths: &Paths) -> Self {
         let (sender, events) = channel();
@@ -331,16 +344,55 @@ impl WebCatcher {
         }
     }
 
+    /// What the tab shows before any page is open. Returns whether "Open page" was pressed.
+    fn onboarding(&self, ui: &mut egui::Ui, height: f32) -> bool {
+        let colors = theme::of(ui);
+        let mut open = false;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((height * 0.12).min(72.0));
+                theme::icon_tile(ui, ICON_TRAVEL_EXPLORE, 76.0);
+                ui.add_space(6.0);
+                ui.label(theme::heading("Web Catcher", 24.0));
+                let width = ui.available_width().min(460.0);
+                let what = "Stream from pages that only offer a download button, even behind a sign-in.";
+                ui.allocate_ui(Vec2::new(width, 0.0), |ui| {
+                    ui.add(egui::Label::new(RichText::new(what).color(colors.muted)).wrap());
+                });
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(Vec2::new(width.min(400.0), 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    for (number, text) in [
+                        "Open the page that has the download link",
+                        "Click its Download button",
+                        "Choose Stream instead. The sign-in cookies come along",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        step(ui, number + 1, text);
+                    }
+                });
+                ui.add_space(10.0);
+                let button = ui.add_enabled_ui(!self.address.trim().is_empty(), |ui| {
+                    theme::primary_button(ui, Some(ICON_ARROW_FORWARD), "Open page", Vec2::new(180.0, 44.0))
+                });
+                open = button.inner.clicked();
+            });
+        });
+        open
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) -> Option<StreamRequest> {
         self.drain_events();
-        let colors = theme::palette(ui.ctx());
+        let colors = theme::of(ui);
         let ctx = ui.ctx().clone();
         let mut chosen = None;
 
         ui.horizontal(|ui| {
-            ui.add_space(4.0);
+            ui.set_height(40.0);
             let arrow = |ui: &mut egui::Ui, enabled: bool, icon: egui_material_icons::MaterialIcon, tip: &str| {
-                ui.add_enabled_ui(enabled, |ui| theme::icon_button(ui, icon, 18.0, colors.on_surface, tip)).inner
+                ui.add_enabled_ui(enabled, |ui| theme::icon_button(ui, icon, 19.0, colors.on_surface, tip)).inner
             };
             if arrow(ui, self.can_go_back, ICON_ARROW_BACK, "Back").clicked()
                 && let Some(view) = &self.view
@@ -352,12 +404,19 @@ impl WebCatcher {
             {
                 let _ = view.go_forward();
             }
-            let edit = ui.add(
-                TextEdit::singleline(&mut self.address)
-                    .hint_text("Enter page URL...")
-                    .desired_width(ui.available_width() - 48.0)
-                    .margin(Vec2::new(10.0, 8.0)),
-            );
+            let id = Id::unique("address-box");
+            let width = (ui.available_width() - 44.0).max(80.0);
+            let edit = ui.allocate_ui_with_layout(Vec2::new(width, 40.0), Layout::top_down(Align::Min), |ui| {
+                theme::well(ui, id, u8::MAX, |ui| {
+                    ui.label(ICON_LANGUAGE.rich_text().size(18.0).color(colors.primary));
+                    ui.add(
+                        theme::text_box(&mut self.address, id)
+                            .hint_text("Enter page URL...")
+                            .desired_width(ui.available_width()),
+                    )
+                })
+            });
+            let edit = edit.inner;
             // Typing goes to the page until the main window is given the keyboard back. A click must
             // do it too: egui still counts the box as focused after the page was clicked.
             if (edit.clicked() || edit.gained_focus())
@@ -368,7 +427,7 @@ impl WebCatcher {
             if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 self.navigate(&ctx, frame);
             }
-            if theme::icon_button(ui, ICON_REFRESH, 18.0, colors.on_surface, "Go / Reload").clicked() {
+            if theme::icon_button(ui, ICON_REFRESH, 19.0, colors.on_surface, "Go / Reload").clicked() {
                 match &self.view {
                     Some(view) => {
                         let _ = view.reload();
@@ -378,12 +437,12 @@ impl WebCatcher {
             }
         });
         if self.loading {
-            let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), egui::Sense::hover());
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), Sense::hover());
             let along = (ui.input(|i| i.time) * 0.8).fract() as f32;
             let width = bar.width() * 0.3;
             let x = bar.left() + along * (bar.width() + width) - width;
             let piece = egui::Rect::from_min_size(egui::pos2(x, bar.top()), Vec2::new(width, 3.0));
-            ui.painter().rect_filled(piece.intersect(bar), 1.0, colors.primary);
+            theme::gradient_rect(&ui.painter().with_clip_rect(bar), piece, 1, theme::Gradient::Sunset);
             ctx.request_repaint();
         }
         if let Some(error) = &self.error {
@@ -392,26 +451,30 @@ impl WebCatcher {
 
         // The native view cannot be drawn over, so the card takes its own strip below it.
         if let Some(caught) = self.caught.clone() {
-            egui::Panel::bottom("caught").frame(egui::Frame::new().inner_margin(10)).show(ui, |ui| {
-                theme::card(ui, colors.surface_variant, |ui| {
-                    ui.label(
-                        RichText::new("Download Intercepted (Ready to Stream)").small().strong().color(colors.primary),
-                    );
-                    ui.add(egui::Label::new(RichText::new(&caught.file_name).strong()).truncate());
-                    if let Some(length) = caught.content_length {
-                        let cookies = if caught.request.cookie.is_some() { " \u{2022} Cookies captured" } else { "" };
-                        ui.label(
-                            RichText::new(format!("Size: {}{cookies}", format_bytes(length)))
-                                .small()
-                                .color(colors.muted),
-                        );
-                    }
+            let strip = egui::Frame::new().inner_margin(Margin::symmetric(0, 8));
+            egui::Panel::bottom("caught").show_separator_line(false).frame(strip).show(ui, |ui| {
+                theme::accent_card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let half = Vec2::new((ui.available_width() - 8.0) / 2.0, 34.0);
+                        theme::icon_tile(ui, ICON_PLAY_ARROW, 44.0);
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(theme::heading("Download caught, ready to stream", 14.0));
+                            ui.add(egui::Label::new(&caught.file_name).truncate());
+                            if let Some(length) = caught.content_length {
+                                let cookies =
+                                    if caught.request.cookie.is_some() { " \u{2022} Cookies captured" } else { "" };
+                                let size = format!("Size: {}{cookies}", format_bytes(length));
+                                ui.label(RichText::new(size).small().color(colors.muted));
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        let half = Vec2::new((ui.available_width() - 8.0) / 2.0, 40.0);
                         if theme::button(ui, Some(ICON_CLOSE), "Ignore", half).clicked() {
                             self.caught = None;
                         }
-                        if theme::primary_button(ui, Some(ICON_PLAY_ARROW), "Stream Instead", half).clicked() {
+                        if theme::primary_button(ui, Some(ICON_PLAY_ARROW), "Stream instead", half).clicked() {
                             self.caught = None;
                             chosen = Some(caught.request.clone());
                         }
@@ -445,24 +508,9 @@ impl WebCatcher {
                 }
             }
             None => {
-                ui.vertical_centered(|ui| {
-                    ui.add_space((area.height() * 0.2).min(120.0));
-                    ui.label(ICON_TRAVEL_EXPLORE.rich_text().size(56.0).color(colors.secondary));
-                    ui.label(RichText::new("Web Download Catcher").size(20.0).strong());
-                    ui.add_space(4.0);
-                    let explanation = "Open any page that serves MKV or MP4 download links (even behind login cookies). When you click Download, StreamPlay captures the link + session cookies and streams it straight to the player instead of downloading.";
-                    let width = ui.available_width().min(520.0);
-                    ui.allocate_ui(Vec2::new(width, 0.0), |ui| {
-                        ui.add(egui::Label::new(RichText::new(explanation).color(colors.muted)).wrap());
-                    });
-                    ui.add_space(10.0);
-                    let open = ui.add_enabled_ui(!self.address.trim().is_empty(), |ui| {
-                        theme::primary_button(ui, None, "Open Page", Vec2::new(140.0, 36.0))
-                    });
-                    if open.inner.clicked() {
-                        self.navigate(&ctx, frame);
-                    }
-                });
+                if self.onboarding(ui, area.height()) {
+                    self.navigate(&ctx, frame);
+                }
             }
         }
         chosen

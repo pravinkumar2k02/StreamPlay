@@ -184,6 +184,8 @@ pub struct Player {
     controls_visible: bool,
     last_activity: Instant,
     pointer_over_controls: bool,
+    /// How much of the bottom of the picture the controls cover, in points.
+    controls_height: f32,
     locked: bool,
     unlock_until: Option<Instant>,
     pending_click: Option<Instant>,
@@ -255,6 +257,7 @@ impl Player {
             controls_visible: true,
             last_activity: now,
             pointer_over_controls: false,
+            controls_height: 0.0,
             locked: false,
             unlock_until: None,
             pending_click: None,
@@ -689,7 +692,14 @@ impl Player {
 
     /// Sends mpv the subtitle settings and, for text subtitles, the current line.
     fn sync_subtitles(&mut self, mpv: &Mpv, window: egui::Vec2) {
-        let settings = &self.subtitles.clamped();
+        let mut settings = self.subtitles.clamped();
+        // Bottom subtitles move up while the seek bar and toolbar would cover them. They stay in
+        // the lower part (above 0.70), where they keep hanging from their bottom edge.
+        if self.controls_height > 0.0 && settings.vertical_position > 0.71 {
+            let clear = 1.0 - self.controls_height / window.y.max(1.0);
+            settings.vertical_position = settings.vertical_position.min(clear.max(0.71));
+        }
+        let settings = &settings;
         let res_y = subtitles::RES_Y;
         let res_x = (res_y as f32 * window.x / window.y.max(1.0)).round().max(1.0) as u32;
 

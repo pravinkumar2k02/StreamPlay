@@ -70,9 +70,8 @@ fun SubtitleSettingsDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .widthIn(max = 520.dp)
@@ -362,7 +361,7 @@ private fun SubtitleLivePreviewBox(settings: SubtitleSettings) {
             .clip(RoundedCornerShape(12.dp))
             .background(
                 Brush.linearGradient(
-                    listOf(Color(0xFF1D3557), Color(0xFF457B9D), Color(0xFF1A2234))
+                    listOf(Color(0xFF2A1E55), Color(0xFF7A3D7A), Color(0xFF1B1630))
                 )
             )
             .padding(10.dp)

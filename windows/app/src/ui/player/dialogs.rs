@@ -1,7 +1,9 @@
 //! The player's dialogs: tracks, subtitle appearance, aspect, speed, stream information and
 //! opening in another program.
 
-use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, RichText, Stroke, Vec2};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Id, Rect, RichText, Role, Sense, Stroke, StrokeKind, Vec2, WidgetInfo,
+};
 use egui_material_icons::icons::*;
 use streamplay_core::store::{EdgeStyle, SubtitleSettings, TextColor};
 use streamplay_core::text::format_bytes;
@@ -142,23 +144,42 @@ fn track_details(track: &Track) -> String {
     parts.join(" \u{2022} ")
 }
 
-/// A full-width row with a radio mark, a name and a line of detail.
+/// A full-width row with a name, a line of detail and a tick when it is the one in use.
 fn choice(ui: &mut egui::Ui, selected: bool, name: &str, details: &str) -> bool {
-    let colors = theme::palette(ui.ctx());
-    let mut text = egui::text::LayoutJob::default();
-    let format = |size: f32, color: Color32| egui::TextFormat {
-        font_id: FontId::proportional(size),
-        color,
-        ..Default::default()
-    };
-    let mark = if selected { ICON_RADIO_BUTTON_CHECKED } else { ICON_RADIO_BUTTON_UNCHECKED };
-    text.append(mark.codepoint, 0.0, format(16.0, if selected { colors.primary } else { colors.muted }));
-    text.append(name, 10.0, format(14.0, colors.on_surface));
-    if !details.is_empty() {
-        text.append(&format!("\n{details}"), 26.0, format(12.0, colors.muted));
+    let colors = theme::of(ui);
+    let width = ui.available_width();
+    let room = (width - 58.0).max(40.0);
+    let (ink, family) =
+        if selected { (colors.on_primary_container, theme::bold()) } else { (colors.on_surface, theme::semibold()) };
+    let title = ui.painter().layout(name.to_owned(), FontId::new(14.0, family), ink, room);
+    let detail = (!details.is_empty())
+        .then(|| ui.painter().layout(details.to_owned(), FontId::proportional(12.0), colors.muted, room));
+    let text = title.size().y + detail.as_ref().map_or(0.0, |d| d.size().y + 1.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, (text + 16.0).max(40.0)), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, name));
+    if ui.is_rect_visible(rect) {
+        if selected {
+            ui.painter().rect_filled(rect, 14, colors.primary_container);
+        } else if response.hovered() {
+            ui.painter().rect_filled(rect, 14, colors.surface_variant);
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(rect, 14, Stroke::new(1.0, colors.primary), StrokeKind::Inside);
+        }
+        let mut at = egui::pos2(rect.left() + 14.0, rect.center().y - text / 2.0);
+        let below = at + Vec2::new(0.0, title.size().y + 1.0);
+        ui.painter().galley(at, title, ink);
+        if let Some(detail) = detail {
+            at = below;
+            ui.painter().galley(at, detail, colors.muted);
+        }
+        if selected {
+            let tick = egui::pos2(rect.right() - 22.0, rect.center().y);
+            let font = FontId::new(20.0, ICON_CHECK.font_family());
+            ui.painter().text(tick, Align2::CENTER_CENTER, ICON_CHECK.codepoint, font, colors.primary);
+        }
     }
-    ui.add(egui::Button::new(text).frame_when_inactive(selected).min_size(Vec2::new(ui.available_width(), 34.0)))
-        .clicked()
+    response.clicked()
 }
 
 fn chips<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
@@ -185,11 +206,10 @@ fn setting(
 ) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).strong());
+        ui.label(RichText::new(name).family(theme::semibold()));
         ui.label(RichText::new(shown).weak());
     });
-    ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-    ui.add(egui::Slider::new(value, range).show_value(false));
+    theme::slider(ui, value, range, name);
     ui.horizontal_wrapped(|ui| {
         for &(preset, label) in presets {
             if theme::chip(ui, (*value - preset).abs() < 0.005, label).clicked() {
@@ -202,23 +222,7 @@ fn setting(
 /// The sample line over a gradient, as the settings would draw it.
 fn preview(ui: &mut egui::Ui, settings: &SubtitleSettings) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 92.0), egui::Sense::hover());
-    let mut mesh = egui::Mesh::default();
-    let stops = [
-        (0.0, Color32::from_rgb(0x1D, 0x35, 0x57)),
-        (0.5, Color32::from_rgb(0x45, 0x7B, 0x9D)),
-        (1.0, Color32::from_rgb(0x1A, 0x22, 0x34)),
-    ];
-    for (i, (at, color)) in stops.into_iter().enumerate() {
-        let x = egui::lerp(rect.left()..=rect.right(), at);
-        mesh.colored_vertex(egui::pos2(x, rect.top()), color);
-        mesh.colored_vertex(egui::pos2(x, rect.bottom()), color);
-        if i > 0 {
-            let v = 2 * i as u32;
-            mesh.add_triangle(v - 2, v - 1, v);
-            mesh.add_triangle(v - 1, v + 1, v);
-        }
-    }
-    ui.painter().add(mesh);
+    theme::gradient_rect(ui.painter(), rect, 16, theme::Gradient::Dusk);
 
     let [r, g, b] = settings.text_color.rgb();
     let color = Color32::from_rgb(r, g, b);
@@ -269,9 +273,15 @@ impl Player {
         let screen = ctx.content_rect();
         let width = (screen.width() - 48.0).min(420.0);
         let mut close = false;
-        let modal = egui::Modal::new(Id::unique(("player-dialog", title))).show(ctx, |ui| {
+        let colors = theme::palette(ctx);
+        let frame = egui::Frame::new()
+            .fill(colors.container_high)
+            .stroke(Stroke::new(1.0, colors.outline_variant))
+            .corner_radius(28)
+            .inner_margin(22);
+        let modal = egui::Modal::new(Id::unique(("player-dialog", title))).frame(frame).show(ctx, |ui| {
             ui.set_width(width);
-            ui.label(RichText::new(title).size(17.0).strong());
+            ui.label(theme::heading(title, 19.0));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height((screen.height() - 150.0).max(100.0)).show(ui, |ui| match dialog {
                 Dialog::Audio => self.audio_dialog(ui, engine),
@@ -299,7 +309,7 @@ impl Player {
             });
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if dialog != Dialog::SubtitleSettings && ui.button("Close").clicked() {
+                if dialog != Dialog::SubtitleSettings && theme::text_button(ui, "Close").clicked() {
                     close = true;
                 }
             });
@@ -321,7 +331,7 @@ impl Player {
             }
         }
         ui.separator();
-        ui.label(RichText::new("Audio Decoder").strong());
+        ui.label(theme::heading("Audio Decoder", 14.0));
         if chips(ui, &mut self.decoder, &DecoderMode::ALL) {
             engine.mpv.set("hwdec", self.decoder.hwdec());
         }
@@ -408,9 +418,9 @@ impl Player {
         );
 
         ui.add_space(4.0);
-        ui.label(RichText::new("Text Colour").strong());
+        ui.label(RichText::new("Text Colour").family(theme::semibold()));
         chips(ui, &mut settings.text_color, &TextColor::ALL.map(|c| (c, c.label())));
-        ui.label(RichText::new("Text Edge").strong());
+        ui.label(RichText::new("Text Edge").family(theme::semibold()));
         chips(ui, &mut settings.edge_style, &EdgeStyle::ALL.map(|e| (e, e.label())));
 
         ui.add_space(6.0);
@@ -428,7 +438,7 @@ impl Player {
         ui.add_space(8.0);
         let mut done = false;
         ui.horizontal(|ui| {
-            if ui.button("Reset").clicked() {
+            if theme::text_button(ui, "Reset").clicked() {
                 *settings = SubtitleSettings::default();
             }
             done = theme::primary_button(ui, Some(ICON_CHECK), "Done", Vec2::ZERO).clicked();

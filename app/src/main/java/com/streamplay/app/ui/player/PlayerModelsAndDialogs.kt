@@ -41,12 +41,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -115,7 +117,9 @@ fun extractTrackOptions(tracks: Tracks?, trackType: Int): List<TrackOption> {
 
 private fun formatTrackMetadata(format: Format, trackType: Int): String? {
     val parts = mutableListOf<String>()
-    friendlyCodecName(format.sampleMimeType)?.let { parts.add(it) }
+    // Subtitles parsed while loading report an internal type; their real format is kept in `codecs`.
+    val mime = if (format.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES) format.codecs else format.sampleMimeType
+    friendlyCodecName(mime)?.let { parts.add(it) }
     if (trackType == C.TRACK_TYPE_AUDIO) {
         when (format.channelCount) {
             1 -> parts.add("Mono")
@@ -129,7 +133,15 @@ private fun formatTrackMetadata(format: Format, trackType: Int): String? {
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" • ")
 }
 
-private fun friendlyCodecName(mime: String?): String? = when (mime?.lowercase()) {
+internal fun friendlyCodecName(mime: String?): String? = when (mime?.lowercase()) {
+    "video/avc" -> "H.264"
+    "video/hevc" -> "HEVC"
+    "video/x-vnd.on2.vp8" -> "VP8"
+    "video/x-vnd.on2.vp9" -> "VP9"
+    "video/av01" -> "AV1"
+    "video/mp4v-es" -> "MPEG-4"
+    "video/mpeg2" -> "MPEG-2"
+    "video/dolby-vision" -> "Dolby Vision"
     "audio/mp4a-latm", "audio/aac" -> "AAC"
     "audio/ac3" -> "AC-3"
     "audio/eac3", "audio/eac3-joc" -> "E-AC-3"
@@ -231,8 +243,8 @@ fun SubtitleTrackDialog(
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (subtitlesDisabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (subtitlesDisabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
@@ -441,12 +453,12 @@ private fun SelectableDialogRow(
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surface,
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -456,7 +468,7 @@ private fun SelectableDialogRow(
                 Text(
                     text = title,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(

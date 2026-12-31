@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,19 +23,18 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TravelExplore
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -50,11 +50,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.streamplay.app.R
@@ -63,6 +68,7 @@ import com.streamplay.app.ui.player.VideoPlayerActivity
 import com.streamplay.app.ui.screens.SettingsScreen
 import com.streamplay.app.ui.screens.StreamUrlScreen
 import com.streamplay.app.ui.screens.WebCatcherScreen
+import com.streamplay.app.ui.theme.Brand
 import com.streamplay.app.ui.theme.StreamPlayTheme
 import com.streamplay.app.ui.theme.isDarkTheme
 
@@ -170,12 +176,35 @@ private fun AppShell(
         onLaunchPlayer(StreamRequest(url = uri.toString(), title = uri.lastPathSegment ?: "Local Video"), 0L)
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    // A soft glow in the logo's colours behind the top of every screen.
+    val glowTop = Brand.Violet.copy(alpha = 0.20f)
+    val glowSide = Brand.Coral.copy(alpha = 0.14f)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(glowTop, glowTop.copy(alpha = 0f)),
+                        center = Offset(size.width * 0.9f, 0f),
+                        radius = size.width * 0.9f
+                    )
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(glowSide, glowSide.copy(alpha = 0f)),
+                        center = Offset(0f, size.height * 0.12f),
+                        radius = size.width * 0.7f
+                    )
+                )
+            }
+    ) {
         val useRail = maxWidth >= 600.dp
 
         Row(modifier = Modifier.fillMaxSize()) {
             if (useRail) {
                 NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
                 ) {
                     MainTab.entries.forEach { tab ->
@@ -190,28 +219,11 @@ private fun AppShell(
             }
 
             Scaffold(
-                topBar = {
-                    CenterAlignedTopAppBar(
-                        title = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_streamplay_logo),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                )
-                                Text("StreamPlay", fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    )
-                },
+                containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                topBar = { BrandBar() },
                 bottomBar = {
                     if (!useRail) {
-                        NavigationBar {
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                             MainTab.entries.forEach { tab ->
                                 NavigationBarItem(
                                     selected = currentTab == tab,
@@ -255,5 +267,31 @@ private fun AppShell(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BrandBar() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_streamplay_logo),
+            contentDescription = null,
+            modifier = Modifier.size(34.dp)
+        )
+        Text(
+            text = buildAnnotatedString {
+                append("Stream")
+                withStyle(SpanStyle(brush = Brand.gradient)) { append("Play") }
+            },
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.ExtraBold
+        )
     }
 }
