@@ -43,6 +43,19 @@ class PinnedRingCacheFile(
     @Volatile
     private var closed = false
 
+    /** Goes up every time the buffer is rewound; writes from an earlier download are then ignored. */
+    @Volatile
+    var generation: Int = 0
+        private set
+
+    @Volatile
+    private var waitingReaders = 0
+
+    /** Changes whenever the download gets further, which restarts the timeout of waiting readers. */
+    private var progress = 0L
+
+    val hasWaitingReader: Boolean get() = waitingReaders > 0
+
     init {
         require(pinnedHeaderBytes > 0)
         require(ringCapacityBytes > 0)
@@ -65,10 +78,32 @@ class PinnedRingCacheFile(
         return minOf(written, pinnedHeaderBytes + ringCapacityBytes)
     }
 
-    fun append(buffer: ByteArray, length: Int) {
-        if (length <= 0) return
+    /** Whether [offset] was buffered once and has since been overwritten. */
+    fun isEvicted(offset: Long): Boolean =
+        offset >= pinnedHeaderBytes && offset < bytesWritten - ringCapacityBytes
+
+    /** Forgets everything after the pinned header, ready for the file to be downloaded again. */
+    fun rewind() {
         lock.withLock {
-            if (closed) return
+            generation++
+            bytesWritten = minOf(bytesWritten, pinnedHeaderBytes)
+            isEof = false
+            streamError = null
+            dataAvailable.signalAll()
+        }
+    }
+
+    /** Keeps readers waiting while a download is catching up and has nothing new to store yet. */
+    fun noteProgress() {
+        lock.withLock { progress++ }
+    }
+
+    /** Returns false if nothing more should be written by this download. */
+    fun append(buffer: ByteArray, length: Int, generation: Int = this.generation): Boolean {
+        lock.withLock {
+            if (closed || generation != this.generation) return false
+            if (length <= 0) return true
+            progress++
             var srcOff = 0
             var remaining = length
             while (remaining > 0) {
@@ -92,18 +127,21 @@ class PinnedRingCacheFile(
                 }
             }
             dataAvailable.signalAll()
+            return true
         }
     }
 
-    fun markEof() {
+    fun markEof(generation: Int = this.generation) {
         lock.withLock {
+            if (generation != this.generation) return
             isEof = true
             dataAvailable.signalAll()
         }
     }
 
-    fun markError(message: String) {
+    fun markError(message: String, generation: Int = this.generation) {
         lock.withLock {
+            if (generation != this.generation) return
             if (streamError == null) streamError = message
             dataAvailable.signalAll()
         }
@@ -124,7 +162,8 @@ class PinnedRingCacheFile(
 
     /**
      * Blocks until at least 1 byte is available at [offset], EOF is reached, stream errors,
-     * or the calling thread is interrupted / session is closed.
+     * or the calling thread is interrupted / session is closed. [waitTimeoutMs] is how long
+     * the download may stand still, not how long the whole wait may take.
      */
     @Throws(IOException::class)
     fun readBlocking(offset: Long, dest: ByteArray, destOffset: Int, length: Int, waitTimeoutMs: Long = 30_000L): Int {
@@ -132,7 +171,9 @@ class PinnedRingCacheFile(
         if (offset < 0) throw EOFException("Negative offset: $offset")
 
         lock.withLock {
-            val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitTimeoutMs)
+            val timeoutNs = TimeUnit.MILLISECONDS.toNanos(waitTimeoutMs)
+            var deadlineNs = System.nanoTime() + timeoutNs
+            var seenProgress = progress
             while (true) {
                 if (closed) return -1
                 if (Thread.currentThread().isInterrupted) {
@@ -153,15 +194,22 @@ class PinnedRingCacheFile(
                 streamError?.let { throw IOException(it) }
                 if (isEof) return -1
 
+                if (progress != seenProgress) {
+                    seenProgress = progress
+                    deadlineNs = System.nanoTime() + timeoutNs
+                }
                 val remainingNs = deadlineNs - System.nanoTime()
                 if (remainingNs <= 0L) {
                     throw IOException("Timed out waiting for stream buffer at byte $offset")
                 }
+                waitingReaders++
                 try {
                     dataAvailable.await(minOf(remainingNs, TimeUnit.MILLISECONDS.toNanos(500)), TimeUnit.NANOSECONDS)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw IOException("Stream wait interrupted")
+                } finally {
+                    waitingReaders--
                 }
             }
         }

@@ -97,8 +97,18 @@ class DownloadEndpointSession(
 
     // Sequential (HTTP 200 non-Range) mode state
     private var ringCache: PinnedRingCacheFile? = null
+    private val pumpLock = Any()
+
+    @Volatile
     private var sequentialCall: Call? = null
     private var sequentialThread: Thread? = null
+
+    /** Where the player is reading; the download may not run far enough ahead to overwrite it. */
+    @Volatile
+    private var readerPosition = 0L
+
+    @Volatile
+    private var probeCall: Call? = null
 
     // Speed measurement
     private var speedWindowStartMs = System.currentTimeMillis()
@@ -221,6 +231,7 @@ class DownloadEndpointSession(
                 ring.markEof()
                 response.close()
             } else {
+                sequentialCall = probeCall
                 startSequentialPump(response, stream, ring)
             }
             publishStats()
@@ -236,39 +247,169 @@ class DownloadEndpointSession(
         }
     }
 
-    private fun startSequentialPump(response: Response, stream: InputStream, ring: PinnedRingCacheFile) {
-        val t = Thread({
-            val buf = ByteArray(64 * 1024)
-            try {
-                while (!closed && !Thread.currentThread().isInterrupted) {
-                    val read = stream.read(buf)
+    private fun startSequentialPump(response: Response?, stream: InputStream?, ring: PinnedRingCacheFile) {
+        val generation = ring.generation
+        val t = Thread(
+            { runSequentialPump(response, stream, ring, generation) },
+            "StreamPump-$sessionId"
+        ).apply { isDaemon = true }
+        sequentialThread = t
+        t.start()
+    }
+
+    /**
+     * Copies a file from a server without Range support into [ring]. Waits for the player, so bytes
+     * it has not reached are never overwritten, and asks for the file again if the connection drops
+     * or the player has gone back further than the buffer holds.
+     */
+    private fun runSequentialPump(
+        firstResponse: Response?,
+        firstStream: InputStream?,
+        ring: PinnedRingCacheFile,
+        generation: Int
+    ) {
+        var response = firstResponse
+        var stream = firstStream
+        var reconnects = 0
+        val buf = ByteArray(64 * 1024)
+
+        fun replaced() = closed || ring.generation != generation
+
+        try {
+            while (!replaced()) {
+                try {
+                    val input = stream ?: run {
+                        val reopened = reopenSequential(ring, generation) ?: return
+                        response = reopened
+                        reopened.body.byteStream().also {
+                            stream = it
+                            skipFully(it, ring.bytesWritten, buf, ring, generation)
+                        }
+                    }
+                    if (mustWaitForReader(ring)) {
+                        recordIdle()
+                        Thread.sleep(PUMP_IDLE_MS)
+                        continue
+                    }
+                    val read = input.read(buf)
                     if (read == -1) {
-                        ring.markEof()
+                        if (totalLength > 0 && ring.bytesWritten < totalLength) {
+                            throw IOException("Connection closed early")
+                        }
+                        ring.markEof(generation)
                         break
                     }
                     if (read > 0) {
-                        ring.append(buf, read)
+                        if (!ring.append(buf, read, generation)) break
+                        reconnects = 0
                         if (containerFormat == ContainerFormat.MKV || containerFormat == ContainerFormat.WEBM) {
                             mkvClusterIndex.scanAheadInCache(ring)
                         }
                         recordSpeed(read.toLong())
                         publishStats()
                     }
+                } catch (e: IOException) {
+                    if (replaced()) break
+                    // Without a known length there is no telling a resumed file from a different one.
+                    if (totalLength <= 0 || reconnects >= MAX_PUMP_RECONNECTS) throw e
+                    reconnects++
+                    runCatching { response?.close() }
+                    response = null
+                    stream = null
+                    Thread.sleep(250L * reconnects)
                 }
-            } catch (e: IOException) {
-                if (!closed) {
-                    ring.markError("Stream connection dropped: ${e.message ?: "Network error"}")
-                    updateError(e.message)
-                }
-            } catch (_: Throwable) {
-                if (!closed) ring.markError("Stream reader stopped unexpectedly")
-            } finally {
-                runCatching { response.close() }
-                publishStats()
             }
-        }, "StreamPump-$sessionId").apply { isDaemon = true }
-        sequentialThread = t
-        t.start()
+        } catch (e: IOException) {
+            if (!replaced()) {
+                ring.markError("Stream connection dropped: ${e.message ?: "Network error"}", generation)
+                updateError(e.message)
+            }
+        } catch (_: Throwable) {
+            if (!replaced()) ring.markError("Stream reader stopped unexpectedly", generation)
+        } finally {
+            runCatching { response?.close() }
+            publishStats()
+        }
+    }
+
+    /** Asks for the whole file again. Null if this download has been replaced meanwhile. */
+    private fun reopenSequential(ring: PinnedRingCacheFile, generation: Int): Response? {
+        var failure: IOException? = null
+        // The redirect target may have expired, in which case the original link issues a new one.
+        for (url in listOf(resolvedUrl, request.url).distinct()) {
+            val call = client.newCall(buildOriginRequest(url, request.originHost()).build())
+            synchronized(pumpLock) {
+                if (closed || ring.generation != generation) return null
+                sequentialCall = call
+            }
+            val response = try {
+                call.execute()
+            } catch (e: IOException) {
+                failure = e
+                continue
+            }
+            val length = response.header("Content-Length")?.toLongOrNull()
+            val isPage = response.header("Content-Type").orEmpty().startsWith("text/html", ignoreCase = true)
+            val sameFile = totalLength <= 0 || length == null || length == totalLength
+            if (response.code == 200 && !isPage && sameFile) return response
+            failure = IOException("The server would not send the file again (HTTP ${response.code})")
+            response.close()
+        }
+        throw failure ?: IOException("The server would not send the file again")
+    }
+
+    private fun skipFully(
+        stream: InputStream,
+        count: Long,
+        buf: ByteArray,
+        ring: PinnedRingCacheFile,
+        generation: Int
+    ) {
+        var remaining = count
+        while (remaining > 0 && !closed && ring.generation == generation) {
+            val n = stream.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+            if (n < 0) throw IOException("Connection closed while catching up")
+            remaining -= n
+            ring.noteProgress()
+            recordSpeed(n.toLong())
+        }
+    }
+
+    /** Whether reading more now would overwrite bytes the player has not reached yet. */
+    private fun mustWaitForReader(ring: PinnedRingCacheFile): Boolean {
+        val fits = totalLength in 1..(ring.pinnedHeaderBytes + ring.ringCapacityBytes)
+        if (fits || ring.hasWaitingReader) return false
+        // A quarter of the buffer stays behind the player for skipping back.
+        val ahead = ring.bytesWritten - maxOf(readerPosition, ring.pinnedHeaderBytes)
+        return ahead > ring.ringCapacityBytes - ring.ringCapacityBytes / 4
+    }
+
+    /** Starts the download over because [position] has been overwritten in the buffer. */
+    private fun restartSequential(ring: PinnedRingCacheFile, position: Long) {
+        synchronized(pumpLock) {
+            if (closed || !ring.isEvicted(position)) return
+            ring.rewind()
+            sequentialCall?.cancel()
+            startSequentialPump(null, null, ring)
+        }
+    }
+
+    private fun readSequentialAt(position: Long, dest: ByteArray, destOffset: Int, length: Int): Int {
+        val ring = ringCache ?: return -1
+        readerPosition = position
+        var attempts = 0
+        while (true) {
+            restartSequential(ring, position)
+            try {
+                val read = ring.readBlocking(position, dest, destOffset, length)
+                if (read > 0) readerPosition = position + read
+                publishStats()
+                return read
+            } catch (e: EvictedOffsetException) {
+                // The download was already writing over this spot when the player moved here.
+                if (++attempts >= 3) throw e
+            }
+        }
     }
 
     @Throws(IOException::class)
@@ -281,10 +422,7 @@ class DownloadEndpointSession(
         return if (supportsRange) {
             readRangeAt(position, dest, destOffset, length)
         } else {
-            val ring = ringCache ?: return -1
-            val read = ring.readBlocking(position, dest, destOffset, length)
-            publishStats()
-            read
+            readSequentialAt(position, dest, destOffset, length)
         }
     }
 
@@ -394,22 +532,34 @@ class DownloadEndpointSession(
         val call = client.newCall(req)
         activeRangeCall = call
         val resp = call.execute()
-        if (resp.code != 206 && resp.code != 200) {
-            val code = resp.code
+        // A server may ignore Range on a later request and send the whole file from byte 0.
+        val start = when (resp.code) {
+            206 -> parseStartFromContentRange(resp.header("Content-Range")) ?: fetchStart
+            200 -> 0L
+            else -> {
+                val code = resp.code
+                resp.close()
+                throw IOException("Range request at $fetchStart failed with HTTP $code")
+            }
+        }
+        if (start > targetPos) {
             resp.close()
-            throw IOException("Range request at $fetchStart failed with HTTP $code")
+            throw IOException("Server answered from byte $start when asked for byte $fetchStart")
         }
         val stream = resp.body.byteStream()
         activeRangeResponse = resp
         activeRangeStream = stream
-        activeRangePos = fetchStart
+        activeRangePos = start
         stagingBlockIndex = -1L
         stagingBlockFilled = 0
 
-        if (fetchStart < targetPos) {
+        if (activeRangePos < targetPos) {
             val cache = blockCache
             val drainBuf = ByteArray(16 * 1024)
-            while (activeRangePos < targetPos && !closed) {
+            while (activeRangePos < targetPos) {
+                if (closed || Thread.currentThread().isInterrupted) {
+                    throw IOException("Seek to byte $targetPos was cancelled")
+                }
                 val want = minOf(drainBuf.size.toLong(), targetPos - activeRangePos).toInt()
                 val n = stream.read(drainBuf, 0, want)
                 if (n <= 0) throw IOException("Unexpected EOF draining to $targetPos")
@@ -490,7 +640,9 @@ class DownloadEndpointSession(
         if (useRangeProbe) {
             builder.header("Range", "bytes=0-${PROBE_BYTES - 1}")
         }
-        return client.newCall(builder.build()).execute()
+        val call = client.newCall(builder.build())
+        probeCall = call
+        return call.execute()
     }
 
     private fun buildOriginRequest(url: String, originHost: String?): Request.Builder {
@@ -517,6 +669,15 @@ class DownloadEndpointSession(
             speedWindowStartMs = now
             speedWindowBytes = 0L
             _stats.value = _stats.value.copy(speedBytesPerSec = bps)
+        }
+    }
+
+    /** The download is paused on purpose, so no speed is shown and the next measurement starts over. */
+    private fun recordIdle() {
+        speedWindowStartMs = System.currentTimeMillis()
+        speedWindowBytes = 0L
+        if (_stats.value.speedBytesPerSec != 0L) {
+            _stats.value = _stats.value.copy(speedBytesPerSec = 0L)
         }
     }
 
@@ -555,8 +716,11 @@ class DownloadEndpointSession(
     override fun close() {
         if (closed) return
         closed = true
-        runCatching { sequentialCall?.cancel() }
-        runCatching { sequentialThread?.interrupt() }
+        runCatching { probeCall?.cancel() }
+        synchronized(pumpLock) {
+            runCatching { sequentialCall?.cancel() }
+            runCatching { sequentialThread?.interrupt() }
+        }
         rangeIoLock.withLock { closeActiveRangeStreamLocked() }
         runCatching { blockCache?.close() }
         runCatching { ringCache?.close() }
@@ -568,12 +732,19 @@ class DownloadEndpointSession(
         private const val PROBE_BYTES = 64 * 1024 // 64 KB
         private const val SMALL_SKIP_DRAIN_BYTES = 256 * 1024L
         private const val MAX_RANGE_RETRIES = 4
+        private const val MAX_PUMP_RECONNECTS = 4
+        private const val PUMP_IDLE_MS = 50L
         private val CONTENT_RANGE_REGEX = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
 
         fun parseTotalFromContentRange(header: String?): Long? {
             if (header.isNullOrBlank()) return null
             val totalStr = CONTENT_RANGE_REGEX.find(header)?.groupValues?.getOrNull(3) ?: return null
             return if (totalStr == "*") null else totalStr.toLongOrNull()
+        }
+
+        fun parseStartFromContentRange(header: String?): Long? {
+            if (header.isNullOrBlank()) return null
+            return CONTENT_RANGE_REGEX.find(header)?.groupValues?.getOrNull(1)?.toLongOrNull()
         }
 
         fun parseEndFromContentRange(header: String?): Long? {

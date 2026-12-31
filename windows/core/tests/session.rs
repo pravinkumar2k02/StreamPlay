@@ -215,6 +215,75 @@ fn the_download_waits_for_a_slow_reader_instead_of_overwriting_unread_bytes() {
     assert!(session.can_seek_to(1024), "the header stays");
 }
 
+fn small_ring_session(url: String, cache: &CacheDir, ring_megabytes: u64) -> Session {
+    let mut config = SessionConfig::new(&cache.0);
+    config.ring_capacity_bytes = ring_megabytes * 1024 * 1024;
+    Session::new(StreamRequest::new(url), config)
+}
+
+#[test]
+fn reading_behind_the_buffer_downloads_the_file_again() {
+    let body = mp4(8 * 1024 * 1024);
+    let served = body.clone();
+    let server = Server::start(move |_| Reply::new(200).body(served.clone()));
+    let cache = CacheDir::new("again");
+    let session = small_ring_session(server.url("/v"), &cache, 1);
+    session.ensure_initialized().unwrap();
+
+    // An MP4 with its index at the end makes the player jump there and then come back.
+    let tail = body.len() - 4096;
+    assert_eq!(read_range(&session, tail, 4096), body[tail..]);
+    assert!(session.can_seek_to(3 * 1024 * 1024));
+    let from = 5 * 1024 * 1024 / 2;
+    assert_eq!(read_range(&session, from, 1024 * 1024), body[from..from + 1024 * 1024]);
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
+fn a_file_that_fits_the_buffer_downloads_without_waiting_for_the_reader() {
+    let body = mkv(3 * 1024 * 1024);
+    let served = body.clone();
+    let server = Server::start(move |_| Reply::new(200).body(served.clone()));
+    let cache = CacheDir::new("fits");
+    let session = small_ring_session(server.url("/v"), &cache, 4);
+    session.ensure_initialized().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !session.stats().buffering_complete && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(session.stats().buffering_complete);
+}
+
+/// No Range support, and the n-th reply hangs up after `n * step` bytes.
+fn dropping_server(body: Vec<u8>, step: usize) -> Server {
+    let count = AtomicUsize::new(0);
+    Server::start(move |_| {
+        let sent = body.len().min((count.fetch_add(1, Ordering::SeqCst) + 1) * step);
+        Reply::new(200).header("Content-Length", body.len()).body(&body[..sent])
+    })
+}
+
+#[test]
+fn a_dropped_download_that_cannot_seek_is_resumed() {
+    let body = mkv(1024 * 1024);
+    let server = dropping_server(body.clone(), body.len() / 2);
+    let cache = CacheDir::new("dropped");
+    let session = session(server.url("/v"), &cache);
+    assert_eq!(read_range(&session, 0, body.len()), body);
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
+fn a_connection_that_keeps_dropping_is_retried_as_long_as_it_gets_further() {
+    let body = mkv(1024 * 1024);
+    let server = dropping_server(body.clone(), body.len() / 8);
+    let cache = CacheDir::new("flaky");
+    let session = session(server.url("/v"), &cache);
+    assert_eq!(read_range(&session, 0, body.len()), body);
+    assert_eq!(server.requests().len(), 8);
+}
+
 #[test]
 fn keeps_authorization_and_the_typed_cookie_off_other_hosts() {
     let body = mkv(100_000);

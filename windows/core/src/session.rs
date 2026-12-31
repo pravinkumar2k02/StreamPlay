@@ -26,6 +26,7 @@ const SMALL_SKIP_DRAIN_BYTES: u64 = 256 * 1024;
 const MAX_RANGE_RETRIES: u32 = 4;
 const MAX_PUMP_RECONNECTS: u32 = 4;
 const CHUNK_BYTES: usize = 64 * 1024;
+const PUMP_IDLE: Duration = Duration::from_millis(50);
 /// In sequential mode, how far past the newest byte a seek may still wait for the download.
 const SEQUENTIAL_WAIT_AHEAD_BYTES: u64 = 16 * 1024 * 1024;
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -340,6 +341,151 @@ impl Telemetry {
     }
 }
 
+// ---- The download from a server without Range support ----
+
+/// Copies the whole file into the ring. It waits for the player, so bytes not reached yet are never
+/// overwritten, and asks for the file again if the connection drops or the player has gone back
+/// further than the buffer holds.
+#[derive(Clone)]
+struct Pump {
+    client: Client,
+    request: StreamRequest,
+    resolved_url: String,
+    ring: Arc<RingCache>,
+    total: Option<u64>,
+    /// Where the player last read.
+    reader: Arc<AtomicU64>,
+    closed: Arc<AtomicBool>,
+    telemetry: Arc<Telemetry>,
+}
+
+impl Pump {
+    /// Starts a thread that goes on from `first`, or asks the server again if there is none.
+    fn spawn(&self, first: Option<Response>) {
+        let pump = self.clone();
+        let generation = self.ring.generation();
+        std::thread::spawn(move || pump.run(first, generation));
+    }
+
+    /// Whether this download is no longer wanted.
+    fn replaced(&self, generation: u64) -> bool {
+        self.closed.load(Ordering::Relaxed) || self.ring.generation() != generation
+    }
+
+    /// Whether reading more now would overwrite bytes the player has not reached yet.
+    fn must_wait_for_reader(&self) -> bool {
+        let (header, capacity) = (self.ring.header_bytes(), self.ring.capacity());
+        if self.total.is_some_and(|t| t <= header + capacity) || self.ring.has_waiting_reader() {
+            return false;
+        }
+        // A quarter of the ring stays behind the player for skipping back.
+        let ahead = self.ring.bytes_written().saturating_sub(self.reader.load(Ordering::Relaxed).max(header));
+        ahead > capacity - capacity / 4
+    }
+
+    fn run(&self, mut response: Option<Response>, generation: u64) {
+        let mut buffer = vec![0; CHUNK_BYTES];
+        let mut reconnects = 0;
+        while !self.replaced(generation) {
+            if response.is_some() && self.must_wait_for_reader() {
+                std::thread::sleep(PUMP_IDLE);
+                continue;
+            }
+            let failure = match self.step(&mut response, generation, &mut buffer) {
+                Ok(true) => {
+                    reconnects = 0;
+                    continue;
+                }
+                Ok(false) => break,
+                Err(failure) => failure,
+            };
+            if self.replaced(generation) {
+                break;
+            }
+            // Without a known length there is no telling a resumed file from a different one.
+            if self.total.is_none() || reconnects >= MAX_PUMP_RECONNECTS {
+                self.ring.mark_error(generation, format!("Stream connection dropped: {failure}"));
+                self.telemetry.set_error(failure);
+                break;
+            }
+            reconnects += 1;
+            response = None;
+            sleep_unless(Duration::from_millis(250 * u64::from(reconnects)), &|| self.replaced(generation));
+        }
+        self.telemetry.publish_ring(&self.ring);
+    }
+
+    /// Stores the next piece of the file, connecting first if need be. `Ok(false)`: nothing left to do.
+    fn step(&self, response: &mut Option<Response>, generation: u64, buffer: &mut [u8]) -> Result<bool, String> {
+        let body = match response {
+            Some(body) => body,
+            None => response.insert(self.reopen(generation, buffer)?),
+        };
+        match body.read(buffer) {
+            Ok(0) if self.total.is_some_and(|t| self.ring.bytes_written() < t) => Err("Connection closed early".into()),
+            Ok(0) => {
+                self.ring.mark_eof(generation);
+                Ok(false)
+            }
+            Ok(n) => {
+                let stored = self
+                    .ring
+                    .append(generation, &buffer[..n])
+                    .map_err(|e| format!("Could not write the stream buffer: {e}"))?;
+                self.telemetry.record(n as u64);
+                self.telemetry.publish_ring(&self.ring);
+                Ok(stored)
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(true),
+            Err(e) => Err(describe(&e)),
+        }
+    }
+
+    /// Asks for the file again and throws away the bytes already buffered.
+    fn reopen(&self, generation: u64, buffer: &mut [u8]) -> Result<Response, String> {
+        // The redirect target may have expired, in which case the original link issues a new one.
+        let original = self.request.url.trim();
+        let other = (original != self.resolved_url).then_some(original);
+        let mut failure = String::new();
+        for url in std::iter::once(self.resolved_url.as_str()).chain(other) {
+            match origin_request(&self.client, &self.request, url).send() {
+                Ok(response) if self.is_same_file(&response) => return self.skip(response, generation, buffer),
+                Ok(response) => {
+                    failure = format!("The server would not send the file again (HTTP {})", response.status().as_u16());
+                }
+                Err(e) => failure = describe(&e),
+            }
+        }
+        Err(failure)
+    }
+
+    fn is_same_file(&self, response: &Response) -> bool {
+        let text = |name| response.headers().get(name).and_then(|v: &HeaderValue| v.to_str().ok());
+        let is_page = text(header::CONTENT_TYPE).is_some_and(|t| t.to_ascii_lowercase().starts_with("text/html"));
+        let length = text(header::CONTENT_LENGTH).and_then(|v| v.trim().parse::<u64>().ok());
+        let same_length = self.total.zip(length).is_none_or(|(expected, got)| expected == got);
+        response.status() == StatusCode::OK && !is_page && same_length
+    }
+
+    fn skip(&self, mut response: Response, generation: u64, buffer: &mut [u8]) -> Result<Response, String> {
+        let mut remaining = self.ring.bytes_written();
+        while remaining > 0 && !self.replaced(generation) {
+            let want = remaining.min(buffer.len() as u64) as usize;
+            match response.read(&mut buffer[..want]) {
+                Ok(0) => return Err("Connection closed while catching up".into()),
+                Ok(n) => {
+                    remaining -= n as u64;
+                    self.ring.note_progress();
+                    self.telemetry.record(n as u64);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(describe(&e)),
+            }
+        }
+        Ok(response)
+    }
+}
+
 // ---- The session ----
 
 #[derive(Default)]
@@ -407,6 +553,9 @@ pub struct Session {
     range: Mutex<RangeState>,
     blocks: OnceLock<BlockCache>,
     ring: OnceLock<Arc<RingCache>>,
+    pump: OnceLock<Pump>,
+    /// Held while the sequential download is started over.
+    restart: Mutex<()>,
     /// Where the player last read in sequential mode; the download waits rather than overrun it.
     reader_position: Arc<AtomicU64>,
     telemetry: Arc<Telemetry>,
@@ -433,6 +582,8 @@ impl Session {
             range: Mutex::default(),
             blocks: OnceLock::new(),
             ring: OnceLock::new(),
+            pump: OnceLock::new(),
+            restart: Mutex::default(),
             reader_position: Arc::default(),
             telemetry: Arc::new(Telemetry {
                 stats: Mutex::new(stats),
@@ -587,72 +738,26 @@ impl Session {
             let capacity = safe_ring_capacity(&self.config.cache_dir, self.config.ring_capacity_bytes);
             let ring = RingCache::create(&path, ring_cache::DEFAULT_PINNED_HEADER_BYTES, capacity).map_err(io_error)?;
             let ring = self.ring.get_or_init(|| Arc::new(ring)).clone();
-            ring.append(&probe).map_err(io_error)?;
+            ring.append(ring.generation(), &probe).map_err(io_error)?;
             self.telemetry.record(probe.len() as u64);
             if meta.total_length == Some(probe.len() as u64) {
-                ring.mark_eof();
+                ring.mark_eof(ring.generation());
             } else {
-                self.start_pump(response, ring.clone(), capacity, meta.total_length);
+                let pump = self.pump.get_or_init(|| Pump {
+                    client: client.clone(),
+                    request: self.request.clone(),
+                    resolved_url: meta.resolved_url.clone(),
+                    ring: ring.clone(),
+                    total: meta.total_length,
+                    reader: self.reader_position.clone(),
+                    closed: self.closed.clone(),
+                    telemetry: self.telemetry.clone(),
+                });
+                pump.spawn(Some(response));
             }
             self.telemetry.publish_ring(&ring);
         }
         Ok(meta)
-    }
-
-    /// Copies the single `200 OK` body into the ring.
-    fn start_pump(&self, response: Response, ring: Arc<RingCache>, capacity: u64, total: Option<u64>) {
-        let closed = self.closed.clone();
-        let reader = self.reader_position.clone();
-        let telemetry = self.telemetry.clone();
-        let client = self.client.get().cloned();
-        let request = self.request.clone();
-        // A quarter of the ring stays behind the reader for backward skips.
-        let max_lead = capacity - capacity / 4;
-
-        std::thread::spawn(move || {
-            let mut response = response;
-            let mut buffer = vec![0; CHUNK_BYTES];
-            let mut reconnects = 0;
-            while !closed.load(Ordering::Relaxed) {
-                if ring.bytes_written().saturating_sub(reader.load(Ordering::Relaxed)) > max_lead {
-                    std::thread::sleep(Duration::from_millis(50));
-                    continue;
-                }
-                let failure = match response.read(&mut buffer) {
-                    Ok(0) => {
-                        ring.mark_eof();
-                        break;
-                    }
-                    Ok(n) => match ring.append(&buffer[..n]) {
-                        Ok(()) => {
-                            telemetry.record(n as u64);
-                            telemetry.publish_ring(&ring);
-                            continue;
-                        }
-                        Err(e) => format!("Could not write the stream buffer: {e}"),
-                    },
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => describe(&e),
-                };
-                if closed.load(Ordering::Relaxed) {
-                    break;
-                }
-                // Servers drop a connection left idle by a long pause: ask again and skip what we have.
-                let resumed = (reconnects < MAX_PUMP_RECONNECTS && total.is_some())
-                    .then(|| client.as_ref().and_then(|c| reopen_at(c, &request, ring.bytes_written(), &closed)))
-                    .flatten();
-                reconnects += 1;
-                match resumed {
-                    Some(next) => response = next,
-                    None => {
-                        ring.mark_error(format!("Stream connection dropped: {failure}"));
-                        telemetry.set_error(failure);
-                        break;
-                    }
-                }
-            }
-            telemetry.publish_ring(&ring);
-        });
     }
 
     /// Reads at a file offset. `Ok(0)` is the end of the stream.
@@ -664,19 +769,45 @@ impl Session {
         if meta.supports_range {
             self.read_range(position, dest, cancel)
         } else {
-            let Some(ring) = self.ring.get() else { return Ok(0) };
-            self.reader_position.store(position, Ordering::Relaxed);
-            let n = ring.read_blocking(position, dest, cancel)?;
-            self.reader_position.store(position + n as u64, Ordering::Relaxed);
-            Ok(n)
+            self.read_sequential(position, dest, cancel)
+        }
+    }
+
+    fn read_sequential(&self, position: u64, dest: &mut [u8], cancel: &AtomicBool) -> io::Result<usize> {
+        let Some(ring) = self.ring.get() else { return Ok(0) };
+        self.reader_position.store(position, Ordering::Relaxed);
+        let mut attempts = 0;
+        loop {
+            self.restart_if_evicted(ring, position);
+            match ring.read_blocking(position, dest, cancel) {
+                Ok(n) => {
+                    self.reader_position.store(position + n as u64, Ordering::Relaxed);
+                    return Ok(n);
+                }
+                // The download was already writing over this spot when the player moved here.
+                Err(_) if attempts < 2 && ring.is_evicted(position) => attempts += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Starts the download over because `position` has been overwritten in the buffer.
+    fn restart_if_evicted(&self, ring: &RingCache, position: u64) {
+        let _guard = self.restart.lock().unwrap();
+        if self.is_closed() || !ring.is_evicted(position) {
+            return;
+        }
+        if let Some(pump) = self.pump.get() {
+            ring.rewind();
+            pump.spawn(None);
         }
     }
 
     /// Whether the player should be allowed to jump to `offset`.
     ///
-    /// Without Range support a far jump means waiting for the whole download. That is only worth it
-    /// for MP4 and MOV, whose index can sit at the end; refusing it for the rest (MKV `Cues`,
-    /// MPEG-TS duration probing) lets playback start at once.
+    /// Without Range support a far jump means waiting for the download, or starting it over. That is
+    /// only worth it for MP4 and MOV, whose index can sit at the end; refusing it for the rest (MKV
+    /// `Cues`, MPEG-TS duration probing) lets playback start at once.
     pub fn can_seek_to(&self, offset: u64) -> bool {
         let Some(meta) = self.meta.get() else { return false };
         if meta.total_length.is_some_and(|t| offset > t) {
@@ -686,11 +817,10 @@ impl Session {
             return true;
         }
         let Some(ring) = self.ring.get() else { return false };
-        if ring.is_evicted(offset) {
-            return false;
+        if matches!(meta.format, ContainerFormat::Mp4 | ContainerFormat::Mov) {
+            return true;
         }
-        let near = offset <= ring.bytes_written() + SEQUENTIAL_WAIT_AHEAD_BYTES;
-        near || matches!(meta.format, ContainerFormat::Mp4 | ContainerFormat::Mov)
+        !ring.is_evicted(offset) && offset <= ring.bytes_written() + SEQUENTIAL_WAIT_AHEAD_BYTES
     }
 
     fn read_range(&self, position: u64, dest: &mut [u8], cancel: &AtomicBool) -> io::Result<usize> {
@@ -867,29 +997,6 @@ fn sleep_unless(duration: Duration, stop: &dyn Fn() -> bool) {
     while Instant::now() < until && !stop() {
         std::thread::sleep(Duration::from_millis(25));
     }
-}
-
-/// Asks again for a sequential stream and throws away the bytes already buffered.
-fn reopen_at(client: &Client, request: &StreamRequest, skip: u64, closed: &AtomicBool) -> Option<Response> {
-    let mut response = origin_request(client, request, request.url.trim()).send().ok()?;
-    if response.status() != StatusCode::OK {
-        return None;
-    }
-    let mut remaining = skip;
-    let mut buffer = vec![0; CHUNK_BYTES];
-    while remaining > 0 {
-        if closed.load(Ordering::Relaxed) {
-            return None;
-        }
-        let want = remaining.min(buffer.len() as u64) as usize;
-        match response.read(&mut buffer[..want]) {
-            Ok(0) => return None,
-            Ok(n) => remaining -= n as u64,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
-        }
-    }
-    Some(response)
 }
 
 /// Up to 40% of the free space, but at least 32 MB.

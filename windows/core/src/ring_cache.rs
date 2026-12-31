@@ -19,6 +19,11 @@ struct Inner {
     written: u64,
     eof: bool,
     error: Option<String>,
+    /// Goes up on every rewind; writes from an earlier download are then ignored.
+    generation: u64,
+    waiting_readers: usize,
+    /// Changes whenever the download gets further, which restarts the timeout of waiting readers.
+    progress: u64,
 }
 
 pub struct RingCache {
@@ -40,9 +45,33 @@ impl RingCache {
             path: path.to_owned(),
             header_bytes,
             capacity,
-            inner: Mutex::new(Inner { file: Some(file), written: 0, eof: false, error: None }),
+            inner: Mutex::new(Inner {
+                file: Some(file),
+                written: 0,
+                eof: false,
+                error: None,
+                generation: 0,
+                waiting_readers: 0,
+                progress: 0,
+            }),
             data_available: Condvar::new(),
         })
+    }
+
+    pub fn header_bytes(&self) -> u64 {
+        self.header_bytes
+    }
+
+    pub fn capacity(&self) -> u64 {
+        self.capacity
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.inner.lock().unwrap().generation
+    }
+
+    pub fn has_waiting_reader(&self) -> bool {
+        self.inner.lock().unwrap().waiting_readers > 0
     }
 
     pub fn bytes_written(&self) -> u64 {
@@ -69,8 +98,29 @@ impl RingCache {
         offset >= self.header_bytes && offset < written.saturating_sub(self.capacity).max(self.header_bytes)
     }
 
-    pub fn append(&self, mut data: &[u8]) -> io::Result<()> {
+    /// Forgets everything after the pinned header, ready for the file to be downloaded again.
+    pub fn rewind(&self) {
         let mut inner = self.inner.lock().unwrap();
+        inner.generation += 1;
+        inner.written = inner.written.min(self.header_bytes);
+        inner.eof = false;
+        inner.error = None;
+        drop(inner);
+        self.data_available.notify_all();
+    }
+
+    /// Keeps readers waiting while a download is catching up and has nothing new to store yet.
+    pub fn note_progress(&self) {
+        self.inner.lock().unwrap().progress += 1;
+    }
+
+    /// `Ok(false)` means the download of this `generation` has nothing more to write.
+    pub fn append(&self, generation: u64, mut data: &[u8]) -> io::Result<bool> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.generation != generation {
+            return Ok(false);
+        }
+        inner.progress += 1;
         while !data.is_empty() {
             let position = inner.written;
             let (file_position, room) = if position < self.header_bytes {
@@ -80,24 +130,30 @@ impl RingCache {
                 (self.header_bytes + relative, self.capacity - relative)
             };
             let chunk = data.len().min(room.min(usize::MAX as u64) as usize);
-            let Some(file) = inner.file.as_mut() else { return Ok(()) };
+            let Some(file) = inner.file.as_mut() else { return Ok(false) };
             file.seek(SeekFrom::Start(file_position))?;
             file.write_all(&data[..chunk])?;
             inner.written += chunk as u64;
             data = &data[chunk..];
         }
         self.data_available.notify_all();
-        Ok(())
+        Ok(true)
     }
 
-    pub fn mark_eof(&self) {
-        self.inner.lock().unwrap().eof = true;
-        self.data_available.notify_all();
+    pub fn mark_eof(&self, generation: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.generation == generation {
+            inner.eof = true;
+            self.data_available.notify_all();
+        }
     }
 
-    pub fn mark_error(&self, message: impl Into<String>) {
-        self.inner.lock().unwrap().error.get_or_insert_with(|| message.into());
-        self.data_available.notify_all();
+    pub fn mark_error(&self, generation: u64, message: impl Into<String>) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.generation == generation {
+            inner.error.get_or_insert_with(|| message.into());
+            self.data_available.notify_all();
+        }
     }
 
     /// Waits until at least one byte is at `offset`. `Ok(0)` is the end of the stream.
@@ -109,10 +165,10 @@ impl RingCache {
         // The limit is on silence, not on the whole wait: an index at the end of a large file is
         // many minutes of download away.
         let mut deadline = Instant::now() + WAIT_TIMEOUT;
-        let mut seen = inner.written;
+        let mut seen = inner.progress;
         loop {
-            if inner.written > seen {
-                seen = inner.written;
+            if inner.progress != seen {
+                seen = inner.progress;
                 deadline = Instant::now() + WAIT_TIMEOUT;
             }
             if inner.file.is_none() {
@@ -136,7 +192,9 @@ impl RingCache {
                     format!("Timed out waiting for stream buffer at byte {offset}"),
                 ));
             }
+            inner.waiting_readers += 1;
             inner = self.data_available.wait_timeout(inner, Duration::from_millis(100)).unwrap().0;
+            inner.waiting_readers -= 1;
         }
     }
 
@@ -186,8 +244,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sp_ring_test_{}.tmp", std::process::id()));
         let cache = RingCache::create(&path, 100, 200).unwrap();
         let payload: Vec<u8> = (0..500u32).map(|i| (i % 127) as u8).collect();
-        cache.append(&payload).unwrap();
-        cache.mark_eof();
+        assert!(cache.append(0, &payload).unwrap());
+        cache.mark_eof(0);
 
         assert_eq!(cache.valid_start(), 300);
         assert_eq!(cache.disk_bytes_used(), 300);
@@ -208,6 +266,16 @@ mod tests {
         assert!(cache.is_evicted(150));
         assert!(cache.read_blocking(150, &mut [0; 16], &never).is_err());
         assert_eq!(cache.read_blocking(500, &mut [0; 16], &never).unwrap(), 0);
+
+        // A rewind keeps the header and shuts out whatever the old download still sends.
+        cache.rewind();
+        assert_eq!(cache.bytes_written(), 100);
+        assert!(!cache.is_evicted(150) && !cache.is_eof());
+        assert!(!cache.append(0, &payload).unwrap());
+        cache.mark_eof(0);
+        assert!(!cache.is_eof());
+        assert!(cache.append(cache.generation(), &payload[100..180]).unwrap());
+        assert_eq!(read_exact(100, 80), payload[100..180]);
 
         cache.close();
         assert!(!path.exists());
