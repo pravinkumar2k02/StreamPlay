@@ -37,3 +37,7 @@ cd StreamPlay
 ```
 
 Built APK is copied to `StreamPlay/StreamPlay.apk`.
+
+## License
+
+Copyright (C) 2026 pravinkumar. Licensed under the [GNU General Public License v3.0](LICENSE), because the Android app builds on [NextLib](https://github.com/anilbeesetti/nextlib), which is GPL-3.0. Bundled fonts and libraries keep their own licenses.
