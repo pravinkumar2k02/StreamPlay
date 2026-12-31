@@ -77,3 +77,6 @@ package ships them with their licences.
 - **Vulkan loader** (`fallback\vulkan-1.dll`), from LunarG's official runtime. libmpv links to it, and it
   normally comes with the graphics driver rather than with Windows. The bundled copy is loaded only on a
   PC that has none.
+
+The interface font, Plus Jakarta Sans, is committed in `app\assets\fonts` and built into the program. It
+is under the SIL Open Font License, which the package includes.

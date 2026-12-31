@@ -2,7 +2,8 @@
 
 **StreamPlay** is a standalone Android application that streams **MKV**, **MP4**, **WebM**, **MOV**, **AVI**, **FLV**, **MPEG-TS**, **HLS**, and **DASH** videos directly from HTTP/HTTPS download endpoints **without downloading the video to device storage**, with VLC-parity player controls.
 
-A portable **Windows** version, written in Rust, is in [`windows/`](windows/README.md).
+A portable **Windows** version, written in Rust, is in [`windows/`](windows/README.md). The Android APK and
+the Windows zip are on the [releases page](https://github.com/pravinkumar2k02/StreamPlay/releases).
 
 ## Why It Works When VLC Fails on a Download Endpoint
 
@@ -16,7 +17,7 @@ StreamPlay's `DownloadEndpointSession` + `SmartExtractorsFactory` solves all fou
 1. **No `HEAD` requests**: Probes safely with an HTTP `GET` (`Range: bytes=0-65535`), automatically falling back to plain `GET` if the server rejects `Range` (`400`/`416`/`501`).
 2. **Magic-byte container sniffing (`ContainerSniffer`)**: Identifies MKV, WebM, MP4, MOV, AVI, FLV, MPEG-TS, HLS, DASH, or HTML login pages from header bytes regardless of `Content-Type` or missing file extensions.
 3. **Range-capable endpoints (`HTTP 206`)**: Uses a bounded ephemeral LRU block cache (`BoundedBlockCacheFile`, max 128 MB in `cacheDir`, pinning header & tail `moov`/`Cues`) so seeking and `-10s` / `+10s` skips stay fast and storage stays clean.
-4. **Non-Range endpoints (`HTTP 200 OK`)**: Pumps the single live `200 OK` stream into a bounded header-pinned circular ring file (`PinnedRingCacheFile` in `cacheDir`, auto-deleted on exit), disables MKV `Cues` seek-to-EOF so playback begins immediately from byte `0`, and builds a real-time `MkvClusterIndex` so `-10s` / `+10s` skips work cleanly inside buffered content.
+4. **Non-Range endpoints (`HTTP 200 OK`)**: Pumps the single live `200 OK` stream into a bounded header-pinned circular ring file (`PinnedRingCacheFile` in `cacheDir`, auto-deleted on exit), disables MKV `Cues` seek-to-EOF so playback begins immediately from byte `0`, and builds a real-time `MkvClusterIndex` so `-10s` / `+10s` skips work cleanly inside buffered content. The download waits while it would overwrite anything not played yet, and a dropped connection is picked up again.
 
 ## VLC-Style Player Features
 
