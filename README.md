@@ -2,6 +2,8 @@
 
 **StreamPlay** is a standalone Android application that streams **MKV**, **MP4**, **WebM**, **MOV**, **AVI**, **FLV**, **MPEG-TS**, **HLS**, and **DASH** videos directly from HTTP/HTTPS download endpoints **without downloading the video to device storage**, with VLC-parity player controls.
 
+A portable **Windows** version, written in Rust, is in [`windows/`](windows/README.md).
+
 ## Why It Works When VLC Fails on a Download Endpoint
 
 Many download endpoints break standard media players like VLC because they:

@@ -9,3 +9,9 @@ build/
 *.aab
 *.jks
 *.keystore
+
+# Windows (Rust) port
+windows/target/
+windows/dist/
+windows/vendor/
+__pycache__/
